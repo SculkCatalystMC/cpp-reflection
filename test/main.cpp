@@ -31,6 +31,7 @@ int test_core() {
 #endif
 
 int main() {
+    if (int result = test_properties()) return result;
 #ifdef REFLECTION_TEST_JSONC
     if (int result = test_jsonc()) return result;
 #endif

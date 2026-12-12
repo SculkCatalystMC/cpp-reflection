@@ -1,0 +1,143 @@
+// Copyright © 2026 SculkCatalystMC. All rights reserved.
+//
+// This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy of the MPL was not
+// distributed with this file, You can obtain one at http://mozilla.org/MPL/2.0/.
+//
+// SPDX-License-Identifier: MPL-2.0
+
+#include "sculk/reflection/properties/reflection.hpp"
+#include "tests.hpp"
+#include <iostream>
+
+namespace p = sculk::reflection::properties;
+namespace r = sculk::reflection;
+
+enum class PropertiesMode { fast, safe };
+enum class PropertiesBool : bool { off, on };
+struct BoolEnumConfig {
+    PropertiesBool flag{PropertiesBool::on};
+};
+struct VariantConfig {
+    std::variant<std::string, int>    text_first{0};
+    std::variant<int, std::string>    number_first{0};
+    std::variant<int, std::monostate> empty{0};
+    std::variant<int, int>            repeated;
+};
+struct PropertiesListener {
+    int  calls{};
+    void call(int) { ++calls; }
+};
+struct PropertiesConfig {
+    r::annotated<int, "default comment">           count{5};
+    r::renamed<std::string, "display-name">        name{"example"};
+    std::optional<std::string>                     optional{"old"};
+    std::variant<std::monostate, int, std::string> choice{7};
+    PropertiesMode                                 mode{PropertiesMode::fast};
+    r::ranged<int, 1, 10>                          limit{2};
+    r::dispatcher<int, PropertiesListener>         trigger{3};
+    int                                            last{4};
+};
+
+int test_properties() {
+    constexpr std::string_view input = "# heading\ncount=12\n! display\n"
+                                       "display-name : hello\\ world\noptional=\nchoice=42\nmode=safe\nlimit=20\ntrigger=9\nlast=11\n# tail\n";
+    PropertiesConfig           value;
+    auto                       parsed = p::deserialize(value, input);
+    if (!parsed || *value.count != 12 || value.count.get_comments() != std::vector<std::string>{" heading"} || *value.name != "hello world"
+        || value.optional || !std::holds_alternative<int>(value.choice) || std::get<int>(value.choice) != 42 || value.mode != PropertiesMode::safe
+        || *value.limit != 10 || *value.trigger != 9 || value.trigger.listener().calls != 1 || value.last != 11)
+        return 1;
+    auto output = p::serialize(value);
+    if (!output || output->find("optional=\n") == std::string::npos || output->find("choice=42\n") == std::string::npos
+        || output->find("# heading\ncount=12\n") == std::string::npos)
+        return 2;
+    auto roundtrip = p::parse<PropertiesConfig>(*output);
+    if (!roundtrip || *roundtrip->name != "hello world" || roundtrip->optional || std::get<int>(roundtrip->choice) != 42) return 3;
+    auto errors = p::deserialize(value, "count=bad\ntrigger=bad\nlast=33\n");
+    if (errors || errors.error().find("count") == std::string::npos || errors.error().find("trigger") == std::string::npos || *value.count != 12
+        || *value.trigger != 9 || value.trigger.listener().calls != 1 || value.last != 33 || !std::holds_alternative<std::monostate>(value.choice))
+        return 4;
+    if (p::parse<PropertiesConfig>("count=\\u12xz\n") || p::parse<PropertiesConfig>("count=\\uD800\n")) return 5;
+    auto unicode = p::parse<PropertiesConfig>("display-name=\\uD83D\\uDE00\\\n  x\n");
+    if (!unicode || *unicode->name != "\xf0\x9f\x98\x80x") return 6;
+    auto escaped = p::parse<PropertiesConfig>("display-name=\\ hello\\:world\n");
+    if (!escaped || *escaped->name != " hello:world") return 7;
+    auto eof_continuation = p::parse<PropertiesConfig>("display-name=ending\\");
+    if (!eof_continuation || *eof_continuation->name != "ending") return 14;
+    auto duplicate = p::parse<PropertiesConfig>("count=1\ncount=2\n");
+    if (!duplicate || *duplicate->count != 2) return 15;
+    auto inline_comment = p::parse<PropertiesConfig>("# field\r\ndisplay-name=value # literal\r\n");
+    if (!inline_comment || *inline_comment->name != "value # literal") return 23;
+    if (p::parse<PropertiesConfig>(std::string{"display-name="} + static_cast<char>(0xff))) return 16;
+    PropertiesConfig invalid;
+    *invalid.name = std::string(1, static_cast<char>(0xff));
+    if (p::serialize(invalid)) return 17;
+    p::serialization_options numeric_enum;
+    numeric_enum.enum_cast_prefer_string = false;
+    auto bool_enum                       = p::serialize(BoolEnumConfig{}, numeric_enum);
+    auto bool_enum_read =
+        bool_enum ? p::parse<BoolEnumConfig>(*bool_enum) : std::expected<BoolEnumConfig, std::string>(std::unexpected(bool_enum.error()));
+    if (!bool_enum_read || bool_enum_read->flag != PropertiesBool::on) return 18;
+    auto variants = p::parse<VariantConfig>("text_first=42\nnumber_first=42\nempty=\nrepeated=4\n");
+    if (!variants || !std::holds_alternative<std::string>(variants->text_first) || !std::holds_alternative<int>(variants->number_first)
+        || !std::holds_alternative<std::monostate>(variants->empty) || variants->repeated.index() != 0)
+        return 20;
+    auto bad_value = p::deserialize(value, "count=bad\n# changed\ntrigger=bad\nlast=45\n");
+    if (bad_value || *value.count != 12 || value.count.get_comments() != std::vector<std::string>{" heading"}) return 21;
+    auto collision = [](std::string_view) { return "same"; };
+    if (p::serialize(value, collision) || p::parse<PropertiesConfig>("", collision)) return 22;
+    p::deserialization_options strict;
+    strict.check_unknown_fields = true;
+    auto strict_result          = p::deserialize(value, "count=bad\nunknown=1\nlast=44\n", strict);
+    if (strict_result || strict_result.error().find("unknown") == std::string::npos || value.last != 44) return 8;
+    p::deserialization_options missing;
+    missing.check_missing_fields = true;
+    if (p::deserialize(value, "count=1\n", missing)) return 9;
+    auto format    = [](std::string_view key) { return "x_" + std::string(key); };
+    auto formatted = p::serialize(value, format);
+    if (!formatted || formatted->find("x_count=") == std::string::npos || formatted->find("display-name=") == std::string::npos
+        || !p::parse<PropertiesConfig>(*formatted, format))
+        return 10;
+    std::string buffer = "unchanged";
+    if (!p::serialize(value, buffer) || buffer.find("display-name=") == std::string::npos) return 19;
+
+    const std::filesystem::path path = "reflection-test.properties";
+    if (std::filesystem::exists(path)) return 11;
+    if (!r::file_utils::write_file(
+            path,
+            "# header\ncount=bad\n! name\n"
+            "display-name=loaded\ntrigger=bad\nlast=66\nunknown=keep\n# tail\n"
+        ))
+        return 12;
+    PropertiesConfig file_value;
+    auto             loaded  = p::load_file(file_value, path, p::load_options{});
+    auto             content = r::file_utils::read_file(path);
+    bool ok = !loaded && loaded.error().find("count") != std::string::npos && loaded.error().find("trigger") != std::string::npos && content
+           && *content && (**content).find("# header\ncount=5\n") != std::string::npos
+           && (**content).find("! name\ndisplay-name=loaded\n") != std::string::npos && (**content).find("unknown=keep\n") != std::string::npos
+           && (**content).find("# tail\n") != std::string::npos && file_value.last == 66 && file_value.trigger.listener().calls == 0;
+    ok      = ok && r::file_utils::write_file(path, "count=6\ndisplay-name=loaded\n# tail\n").has_value();
+    p::load_options no_rewrite;
+    no_rewrite.rewrite_condition = p::load_options::policy::never_rewrite;
+    ok                           = ok && p::load_file(file_value, path, no_rewrite).has_value() && file_value.count.get_comments().empty();
+    *file_value.count            = 8;
+    ok                           = ok && p::save_file(file_value, path).has_value();
+    auto uncommented             = r::file_utils::read_file(path);
+    ok                           = ok && uncommented && *uncommented && (**uncommented).find("count=8\n") != std::string::npos
+                                && (**uncommented).find("default comment") == std::string::npos && (**uncommented).find("# tail\n") != std::string::npos;
+    ok                           = ok && r::file_utils::write_file(path, "# original\ncount=\\uZZZZ\n").has_value();
+    auto failed_save             = p::save_file(file_value, path);
+    auto invalid_file            = r::file_utils::read_file(path);
+    ok                           = ok && !failed_save && invalid_file && *invalid_file && **invalid_file == "# original\ncount=\\uZZZZ\n";
+    ok                           = ok && r::file_utils::write_file(path, "# first\ncount=1\n! second\ncount=2\n# tail\n").has_value();
+    p::load_options  rewrite;
+    PropertiesConfig duplicates;
+    auto             duplicate_load = p::load_file(duplicates, path, rewrite);
+    auto             duplicate_file = r::file_utils::read_file(path);
+    ok                              = ok && duplicate_load && *duplicates.count == 2 && duplicate_file && *duplicate_file
+                                   && (**duplicate_file).find("# first\n! second\ncount=2\n") != std::string::npos && (**duplicate_file).find("# tail\n") != std::string::npos;
+    std::error_code ec;
+    std::filesystem::remove(path, ec);
+    if (!ok || ec) return 13;
+    return 0;
+}

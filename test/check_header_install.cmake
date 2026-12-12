@@ -10,10 +10,10 @@ file(GLOB_RECURSE headers RELATIVE "${headers_dir}" "${headers_dir}/*.hpp")
 
 foreach(header IN LISTS headers)
     file(STRINGS "${headers_dir}/${header}" includes
-        REGEX "^[ \t]*#[ \t]*include[ \t]*[<\"]sculk/reflection/(json|jsonc|yaml)/")
+        REGEX "^[ \t]*#[ \t]*include[ \t]*[<\"]sculk/reflection/(json|jsonc|yaml|properties)/")
 
     foreach(include IN LISTS includes)
-        string(REGEX REPLACE ".*sculk/reflection/(json|jsonc|yaml)/.*" "\\1" dependency "${include}")
+        string(REGEX REPLACE ".*sculk/reflection/(json|jsonc|yaml|properties)/.*" "\\1" dependency "${include}")
 
         if(NOT header MATCHES "^${dependency}/")
             message(FATAL_ERROR "${header} depends on the ${dependency} format: ${include}")
@@ -46,6 +46,10 @@ set(failure "")
 
 if(NOT EXISTS "${installed_headers}/detail/aggregate.hpp")
     string(APPEND failure "Core headers were not installed.\n")
+endif()
+
+if(NOT EXISTS "${installed_headers}/properties/reflection.hpp")
+    string(APPEND failure "Properties headers were not installed.\n")
 endif()
 
 foreach(format IN ITEMS JSON JSONC YAML)

@@ -174,7 +174,7 @@ endif()
 if(REFLECTION_BUILD_TESTS)
     include(CTest)
     enable_testing()
-    add_executable(reflection_tests test/main.cpp)
+    add_executable(reflection_tests test/main.cpp test/test_properties.cpp)
 
     target_include_directories(reflection_tests PRIVATE test)
     target_link_libraries(reflection_tests PRIVATE reflection::reflection)
@@ -238,6 +238,9 @@ install(FILES ${reflection_core_headers}
     DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/sculk/reflection
     COMPONENT reflection-headers)
 install(DIRECTORY include/sculk/reflection/detail include/sculk/reflection/utils
+    DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/sculk/reflection
+    COMPONENT reflection-headers)
+install(DIRECTORY include/sculk/reflection/properties
     DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/sculk/reflection
     COMPONENT reflection-headers)
 

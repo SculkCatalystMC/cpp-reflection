@@ -9,6 +9,7 @@
 
 #include "sculk/reflection/annotated.hpp"
 #include "sculk/reflection/detail/adapters.hpp"
+#include "sculk/reflection/detail/utf8.hpp"
 #include "sculk/reflection/dispatcher.hpp"
 #include "sculk/reflection/ranged.hpp"
 #include "sculk/reflection/utils/string_utils.hpp"
@@ -30,6 +31,8 @@
 #include <vector>
 
 namespace sculk::reflection::yaml::detail {
+
+using reflection::detail::valid_utf8;
 
 namespace traits    = reflection::detail::adapters;
 namespace aggregate = reflection::detail::aggregate::detail;
@@ -81,38 +84,6 @@ bool is_null_field(const T& value) {
 
 using document_ptr = std::unique_ptr<fy_document, decltype(&fy_document_destroy)>;
 using node_ptr     = std::unique_ptr<fy_node, decltype(&fy_node_free)>;
-
-inline bool valid_utf8(std::string_view text) {
-    std::size_t i = 0;
-    while (i < text.size()) {
-        const auto first = static_cast<unsigned char>(text[i++]);
-        if (first < 0x80) continue;
-        std::size_t count;
-        unsigned    value;
-        unsigned    minimum;
-        if (first >= 0xc2 && first <= 0xdf) {
-            count   = 1;
-            value   = first & 0x1f;
-            minimum = 0x80;
-        } else if (first >= 0xe0 && first <= 0xef) {
-            count   = 2;
-            value   = first & 0x0f;
-            minimum = 0x800;
-        } else if (first >= 0xf0 && first <= 0xf4) {
-            count   = 3;
-            value   = first & 0x07;
-            minimum = 0x10000;
-        } else return false;
-        if (text.size() - i < count) return false;
-        for (std::size_t j = 0; j < count; ++j) {
-            const auto next = static_cast<unsigned char>(text[i++]);
-            if ((next & 0xc0) != 0x80) return false;
-            value = (value << 6) | (next & 0x3f);
-        }
-        if (value < minimum || value > 0x10ffff || (value >= 0xd800 && value <= 0xdfff)) return false;
-    }
-    return true;
-}
 
 inline std::expected<std::string_view, std::string> scalar(fy_node* node) {
     if (!node || fy_node_get_type(node) != FYNT_SCALAR || fy_node_is_alias(node)) return std::unexpected("expected a YAML scalar");

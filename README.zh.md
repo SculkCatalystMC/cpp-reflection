@@ -10,20 +10,21 @@ Reflection 是一个 **C++23 纯头反射库**，用于在 C++ 结构与结构�
 
 ## 支持的格式
 
-| 格式                        | 后端                                                          | 后端类型 | CMake 选项                | CMake 目标          |
-| --------------------------- | ------------------------------------------------------------- | -------- | ------------------------- | ------------------- |
-| JSON                        | [simdjson](https://github.com/simdjson/simdjson) 5.4.1        | 静态库   | `REFLECTION_ENABLE_JSON`  | `reflection::json`  |
-| JSON with Comments（JSONC） | [libjsonc](https://github.com/SculkCatalystMC/libjsonc) 2.0.0 | 纯头文件 | `REFLECTION_ENABLE_JSONC` | `reflection::jsonc` |
-| YAML                        | [libfyaml](https://github.com/pantoniou/libfyaml) 1.0.0-rc2   | 静态库   | `REFLECTION_ENABLE_YAML`  | `reflection::yaml`  |
+| 格式                        | 后端                                                          | 后端类型 | CMake 选项                | CMake 目标               |
+| --------------------------- | ------------------------------------------------------------- | -------- | ------------------------- | ------------------------ |
+| JSON                        | [simdjson](https://github.com/simdjson/simdjson) 5.4.1        | 静态库   | `REFLECTION_ENABLE_JSON`  | `reflection::json`       |
+| JSON with Comments（JSONC） | [libjsonc](https://github.com/SculkCatalystMC/libjsonc) 2.0.0 | 纯头文件 | `REFLECTION_ENABLE_JSONC` | `reflection::jsonc`      |
+| YAML                        | [libfyaml](https://github.com/pantoniou/libfyaml) 1.0.0-rc2   | 静态库   | `REFLECTION_ENABLE_YAML`  | `reflection::yaml`       |
+| Properties                  | 内置                                                          | 纯头文件 | 始终可用                  | `reflection::reflection` |
 
 **后端类型**描述格式实现的提供方式：
 
 - **纯头：**通过头文件使用后端，无需单独编译或链接后端库。
 - **静态库：**后端需要编译并静态链接。因此启用 JSON 或 YAML 时需要构建对应后端，但运行时
   不需要单独提供 simdjson 或 libfyaml 动态库。
-- **内置：**格式后端由本库自身实现，不依赖外部后端。当前**没有内置格式后端**。
+- **内置：**Properties 由本库自身实现，不依赖外部后端。
 
-所有格式选项默认均为 `OFF`，核心目标 `reflection::reflection` 不依赖任何格式后端。
+外部格式选项默认均为 `OFF`，核心目标 `reflection::reflection` 不依赖任何外部后端。
 目前仅实现表中列出的格式；后续支持新格式时可继续扩充表格。
 
 ## 环境与集成
@@ -61,7 +62,7 @@ CMake 会拉取已启用的后端，并将需要编译的后端构建为静态�
 
 配置构建后，可通过 `cmake --install build --prefix <prefix>` 安装。消费工程使用
 `find_package(reflection CONFIG REQUIRED)`，然后链接核心目标或安装时已启用的格式目标。
-安装始终包含共享核心头文件，仅包含配置时启用的格式适配层头文件。更改启用的格式后，
+安装始终包含共享核心及 Properties 头文件，外部格式仅包含配置时启用的适配层头文件。更改启用的格式后，
 请使用新的安装前缀：CMake 不会删除之前安装留下的文件。
 
 ## JSON
@@ -196,6 +197,25 @@ YAML 输入解析别名和合并键，支持与目标类型兼容的标准标量
 `yaml::serialize_all` 处理文档流。支持十进制、十六进制、八进制和二进制整数、
 数字分隔符、带符号十进制浮点数以及 `.inf`、`.nan`。
 
+## Properties
+
+包含 `<sculk/reflection/properties/reflection.hpp>`，使用 `properties::parse`、
+`deserialize`、`serialize`、`load_file` 和 `save_file`；链接 `reflection::reflection`，
+无需外部依赖。根对象为平坦聚合类型，字段支持字符串、布尔、有限数值、枚举、optional、
+variant 及 `renamed`、`annotated`、`ranged`、`dispatcher`；不支持容器或嵌套对象。
+
+文件使用 UTF-8，支持常见转义、Unicode 代理对、续行和注释；重复键以后一个值为准。
+解析后的值均为字符串，再转换为字段类型。空 optional 写成 `key=`，读取空值时重置，
+所以 `optional<string>` 无法区分空字符串和空值。variant 遇空值时优先选择 monostate；
+其他情况按声明顺序尝试，不写入类型标记，有歧义时不能保证回读类型不变。
+
+读取并回写有效文件时保留键注释、尾部注释和未知键；用户删除的注释不会被默认注释覆盖。
+新建文件使用 `annotated` 的默认注释。回写可能规范化属性格式。`load_options` 默认
+`always_rewrite`，可能替换语法错误的输入；使用 `never_rewrite` 可禁止回写。
+前导空白后的 `#` 或 `!` 开始独立注释行；键值行中的 `#` 和 `!` 是值的一部分，不是行尾
+注释。独立注释及空行归属于下一个键，最后一个键之后的注释归文件尾部。重复键回写时合并为
+一个键，重复条目前的注释会合并保留。反序列化字段失败时不会覆盖该字段的已有注释。
+
 ## 反射与错误处理
 
 三种格式均支持备选类型可默认构造的 `std::variant`。反序列化时优先选择与输入标量类型
@@ -208,7 +228,7 @@ YAML 输入解析别名和合并键，支持与目标类型兼容的标准标量
 保留失败前的值，会复制已有 optional、序列和 tuple，因此这些值需要可复制构造和移动赋值；
 JSONC 的 tuple 也有相同要求。
 
-三种格式的转换与文件接口都允许传入自定义字段名格式化器：接收 `std::string_view`，
+四种格式的转换与文件接口都允许传入自定义字段名格式化器：接收 `std::string_view`，
 返回字符串，递归作用于反射字段，但不改变映射键；`renamed` 使用显式指定的名称。
 JSON 和 YAML 会对格式化后的字段名冲突返回错误。例如：
 

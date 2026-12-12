@@ -13,11 +13,12 @@ backends can be added without making them dependencies of the core.
 
 ## Supported formats
 
-| Format                     | Backend                                                       | Backend type   | CMake option              | CMake target        |
-| -------------------------- | ------------------------------------------------------------- | -------------- | ------------------------- | ------------------- |
-| JSON                       | [simdjson](https://github.com/simdjson/simdjson) 5.4.1        | Static library | `REFLECTION_ENABLE_JSON`  | `reflection::json`  |
-| JSON with Comments (JSONC) | [libjsonc](https://github.com/SculkCatalystMC/libjsonc) 2.0.0 | Header-only    | `REFLECTION_ENABLE_JSONC` | `reflection::jsonc` |
-| YAML                       | [libfyaml](https://github.com/pantoniou/libfyaml) 1.0.0-rc2   | Static library | `REFLECTION_ENABLE_YAML`  | `reflection::yaml`  |
+| Format                     | Backend                                                       | Backend type   | CMake option              | CMake target             |
+| -------------------------- | ------------------------------------------------------------- | -------------- | ------------------------- | ------------------------ |
+| JSON                       | [simdjson](https://github.com/simdjson/simdjson) 5.4.1        | Static library | `REFLECTION_ENABLE_JSON`  | `reflection::json`       |
+| JSON with Comments (JSONC) | [libjsonc](https://github.com/SculkCatalystMC/libjsonc) 2.0.0 | Header-only    | `REFLECTION_ENABLE_JSONC` | `reflection::jsonc`      |
+| YAML                       | [libfyaml](https://github.com/pantoniou/libfyaml) 1.0.0-rc2   | Static library | `REFLECTION_ENABLE_YAML`  | `reflection::yaml`       |
+| Properties                 | Built-in                                                      | Header-only    | Always available          | `reflection::reflection` |
 
 **Backend types** describe how each format implementation is supplied:
 
@@ -26,11 +27,11 @@ backends can be added without making them dependencies of the core.
 - **Static library:** the backend is compiled and linked statically. Enabling
   JSON or YAML therefore requires building its backend, but does not require a
   separate simdjson or libfyaml shared library at runtime.
-- **Built-in:** a backend implemented within this library, without an external
-  backend dependency. There are currently **no built-in format backends**.
+- **Built-in:** Properties is implemented within this library without an external
+  backend dependency.
 
-All format options default to `OFF`. The `reflection::reflection` core target
-does not depend on any format backend. Only formats listed above are currently
+External format options default to `OFF`. The `reflection::reflection` core target
+does not depend on any external backend. Only formats listed above are currently
 implemented; future formats can be added to the table as they become available.
 
 ## Requirements and integration
@@ -71,7 +72,7 @@ ones as static libraries.
 To install a configured build, run `cmake --install build --prefix <prefix>`.
 Consumers can use `find_package(reflection CONFIG REQUIRED)` and link the core
 or any format target enabled when the package was built.
-The installation always includes the shared core headers and includes format
+The installation always includes the shared core and Properties headers, and includes external format
 adapter headers only for formats enabled during configuration. Install to a
 fresh prefix when changing enabled formats: CMake does not remove files from
 earlier installations.
@@ -225,6 +226,33 @@ documents; use `yaml::parse_all<T>` and `yaml::serialize_all` for streams.
 Numeric input supports decimal, hexadecimal, octal and binary integers, digit
 separators, signed decimal floating-point values, and `.inf` and `.nan`.
 
+## Properties
+
+Include `<sculk/reflection/properties/reflection.hpp>` and use `properties::parse`,
+`deserialize`, `serialize`, `load_file`, or `save_file`. Link `reflection::reflection`;
+no external backend is required. The root is a flat aggregate of strings, booleans,
+finite numbers, enums, optional and variant values, with `renamed`, `annotated`,
+`ranged` and `dispatcher` wrappers. Containers and nested objects are unsupported.
+
+The file is UTF-8; standard escapes, Unicode surrogate pairs, continuations,
+comments and duplicate keys (last value wins) are supported. Values remain strings
+until converted to the destination type. Empty optional values are written as
+`key=` and read as empty optionals, so `optional<string>` cannot distinguish an
+empty string from no value. Variants select `monostate` for empty input when present;
+otherwise alternatives are tried in declaration order. There is no type marker,
+so ambiguous alternatives may not round-trip to the original type.
+
+Key comments and trailing comments are preserved when reading and rewriting an
+existing valid file; unknown keys are retained. User-deleted comments are not
+replaced with defaults. New files use `annotated` defaults. File output may
+normalize property formatting. `load_options` defaults to `always_rewrite` and
+can replace malformed input; use `never_rewrite` to prevent this.
+Lines beginning with `#` or `!` after leading whitespace are comments; those
+characters within a value are literal. Comments and blank lines are associated
+with the following key, or with the end of the file when no key follows.
+Duplicate keys are collapsed on rewrite, retaining their preceding comments.
+Failed field conversions do not overwrite existing field comments.
+
 ## Reflection and errors
 
 All three formats support `std::variant` with default-constructible alternatives.
@@ -243,7 +271,7 @@ sequence/tuple values to preserve them on failure; these values must therefore
 be copy-constructible and move-assignable. JSONC has the same requirement for
 tuple values.
 
-All three formats accept a custom field-name formatter in their conversion and
+All four formats accept a custom field-name formatter in their conversion and
 file APIs. It receives a `std::string_view` and returns a string; it is applied
 recursively to reflected fields, not map keys. A `renamed` field uses its
 explicit name. JSON and YAML report an error if formatted field names collide.
