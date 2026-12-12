@@ -44,20 +44,22 @@ jobs:
             else
               export CXX="$compiler"
             fi
-            for backend in core json jsonc yaml all; do
+            for backend in core json jsonc yaml toml all; do
               json=OFF
               jsonc=OFF
               yaml=OFF
+              toml=OFF
               case "$backend" in
                 json) json=ON ;;
                 jsonc) jsonc=ON ;;
                 yaml) yaml=ON ;;
-                all) json=ON; jsonc=ON; yaml=ON ;;
+                toml) toml=ON ;;
+                all) json=ON; jsonc=ON; yaml=ON; toml=ON ;;
               esac
               echo "::group::$compiler / $backend"
               cmake -S . -B "build-$compiler-$backend" -DREFLECTION_BUILD_TESTS=ON \
                 -DREFLECTION_ENABLE_JSON="$json" -DREFLECTION_ENABLE_JSONC="$jsonc" \
-                -DREFLECTION_ENABLE_YAML="$yaml" \
+                -DREFLECTION_ENABLE_YAML="$yaml" -DREFLECTION_ENABLE_TOML="$toml" \
                 -DCMAKE_BUILD_TYPE=Release
               cmake --build "build-$compiler-$backend" --config Release --parallel 2
               if ! ctest --test-dir "build-$compiler-$backend" -C Release --output-on-failure --no-tests=error; then

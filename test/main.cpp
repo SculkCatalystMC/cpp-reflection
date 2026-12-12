@@ -14,7 +14,7 @@
 #endif
 #include "tests.hpp"
 
-#if !defined(REFLECTION_TEST_JSONC) && !defined(REFLECTION_TEST_JSON) && !defined(REFLECTION_TEST_YAML)
+#if !defined(REFLECTION_TEST_JSONC) && !defined(REFLECTION_TEST_JSON) && !defined(REFLECTION_TEST_YAML) && !defined(REFLECTION_TEST_TOML)
 #include "sculk/reflection/detail/aggregate.hpp"
 
 struct core_test_aggregate {
@@ -41,7 +41,10 @@ int main() {
 #ifdef REFLECTION_TEST_YAML
     if (int result = test_yaml()) return result;
 #endif
-#if !defined(REFLECTION_TEST_JSONC) && !defined(REFLECTION_TEST_JSON) && !defined(REFLECTION_TEST_YAML)
+#ifdef REFLECTION_TEST_TOML
+    if (int result = test_toml()) return result;
+#endif
+#if !defined(REFLECTION_TEST_JSONC) && !defined(REFLECTION_TEST_JSON) && !defined(REFLECTION_TEST_YAML) && !defined(REFLECTION_TEST_TOML)
     if (int result = test_core()) return result;
 #endif
     return 0;

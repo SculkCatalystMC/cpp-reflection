@@ -10,4 +10,5 @@
 int test_jsonc();
 int test_json();
 int test_yaml();
+int test_toml();
 int test_properties();

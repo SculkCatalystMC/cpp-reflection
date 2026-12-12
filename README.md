@@ -18,6 +18,7 @@ backends can be added without making them dependencies of the core.
 | JSON                       | [simdjson](https://github.com/simdjson/simdjson) 5.4.1        | Static library | `REFLECTION_ENABLE_JSON`  | `reflection::json`       |
 | JSON with Comments (JSONC) | [libjsonc](https://github.com/SculkCatalystMC/libjsonc) 2.0.0 | Header-only    | `REFLECTION_ENABLE_JSONC` | `reflection::jsonc`      |
 | YAML                       | [libfyaml](https://github.com/pantoniou/libfyaml) 1.0.0-rc2   | Static library | `REFLECTION_ENABLE_YAML`  | `reflection::yaml`       |
+| TOML                       | [toml11](https://github.com/ToruNiina/toml11) 4.4.0           | Static library | `REFLECTION_ENABLE_TOML`  | `reflection::toml`       |
 | Properties                 | Built-in                                                      | Header-only    | Always available          | `reflection::reflection` |
 
 **Backend types** describe how each format implementation is supplied:
@@ -25,8 +26,8 @@ backends can be added without making them dependencies of the core.
 - **Header-only:** the backend is included as headers; no backend library needs
   to be compiled or linked.
 - **Static library:** the backend is compiled and linked statically. Enabling
-  JSON or YAML therefore requires building its backend, but does not require a
-  separate simdjson or libfyaml shared library at runtime.
+  JSON, YAML or TOML requires building its backend, but not a separate backend
+  shared library at runtime.
 - **Built-in:** Properties is implemented within this library without an external
   backend dependency.
 
@@ -49,6 +50,7 @@ include(FetchContent)
 set(REFLECTION_ENABLE_JSON ON CACHE BOOL "")
 set(REFLECTION_ENABLE_JSONC ON CACHE BOOL "")
 set(REFLECTION_ENABLE_YAML ON CACHE BOOL "")
+set(REFLECTION_ENABLE_TOML ON CACHE BOOL "")
 
 FetchContent_Declare(
     reflection
@@ -62,6 +64,7 @@ target_link_libraries(app PRIVATE
     reflection::json
     reflection::jsonc
     reflection::yaml
+    reflection::toml
 )
 ```
 
@@ -121,7 +124,7 @@ other missing or null fields retain their current values. Null object keys are o
 Each format has separate `serialization_options` and `deserialization_options`.
 JSON serialization defaults to numeric enum values and compact output; use
 `enum_cast_prefer_string`, `indent` and `ensure_ascii` to change those choices.
-JSONC and YAML prefer enum names by default.
+JSONC, YAML and TOML prefer enum names by default.
 Passing `json::load_options` or `yaml::load_options` explicitly enables the
 same creation and rewrite policies as JSONC; their `always_rewrite` default can
 replace invalid input. The simpler load overload only reads the file.
@@ -226,6 +229,68 @@ documents; use `yaml::parse_all<T>` and `yaml::serialize_all` for streams.
 Numeric input supports decimal, hexadecimal, octal and binary integers, digit
 separators, signed decimal floating-point values, and `.inf` and `.nan`.
 
+## TOML
+
+Enable `REFLECTION_ENABLE_TOML`, link `reflection::toml`, and include
+`<sculk/reflection/toml/reflection.hpp>`. The `parse`, `deserialize`, `serialize`,
+`load_file`, and `save_file` interfaces accept reflected aggregates or
+string-keyed maps at the document root. Nested aggregates, arrays, maps,
+tuples, pairs, enums, `optional`, `variant`, `renamed`, `annotated`, `ranged`
+and `dispatcher` are supported. toml11's `toml::local_date`,
+`toml::local_time`, `toml::local_datetime` and `toml::offset_datetime` types
+represent TOML dates and times.
+
+```cpp
+#include <sculk/reflection/toml/reflection.hpp>
+#include <iostream>
+#include <string>
+#include <vector>
+
+struct Server {
+    std::string host{"localhost"};
+    std::vector<int> ports{8080};
+};
+
+struct Config {
+    Server server;
+};
+
+int main() {
+    auto config = sculk::reflection::toml::parse<Config>(
+        "[server]\nhost = \"example.com\"\nports = [80, 443]\n");
+    if (!config) {
+        std::cerr << config.error() << '\n';
+        return 1;
+    }
+
+    auto text = sculk::reflection::toml::serialize(*config);
+    if (!text) {
+        std::cerr << text.error() << '\n';
+        return 1;
+    }
+    std::cout << *text;
+}
+```
+
+TOML has no null value: absent optional fields are reset, absent variants with
+`std::monostate` select it, empty fields are omitted on output, and empty array
+elements are errors. Integers must fit in signed 64 bits. Invalid reflected
+fields retain their values while other fields continue to be processed; errors
+are returned together. Unknown fields are ignored by default. Separate
+serialization and deserialization options and custom key formatters are
+available. Floating-point output uses double precision; unrepresentable
+`long double` values are rejected. Time fractions longer than nine digits are
+rejected instead of being silently truncated.
+
+Saving an existing file matches comments by key and unchanged array elements;
+object elements can also be matched by position. File comments override default
+`annotated` comments, including when a key has no comment. If comments cannot be
+preserved safely, saving fails without replacing the file. Formatting may
+change. For `[[array-of-tables]]`, comments on the first table header are read
+as the sequence comment when the sequence is annotated and its elements are
+not annotated. The simple load overload only reads; `load_options` enables
+creation and rewrite policies. Its default is `always_rewrite`.
+
 ## Properties
 
 Include `<sculk/reflection/properties/reflection.hpp>` and use `properties::parse`,
@@ -233,6 +298,35 @@ Include `<sculk/reflection/properties/reflection.hpp>` and use `properties::pars
 no external backend is required. The root is a flat aggregate of strings, booleans,
 finite numbers, enums, optional and variant values, with `renamed`, `annotated`,
 `ranged` and `dispatcher` wrappers. Containers and nested objects are unsupported.
+
+```cpp
+#include <sculk/reflection/properties/reflection.hpp>
+#include <iostream>
+#include <optional>
+#include <string>
+
+struct Config {
+    sculk::reflection::annotated<std::string, "Server host"> host{"localhost"};
+    int port{8080};
+    std::optional<bool> debug{};
+};
+
+int main() {
+    auto config = sculk::reflection::properties::parse<Config>(
+        "# Server host\nhost=example.com\nport=8080\ndebug=\n");
+    if (!config) {
+        std::cerr << config.error() << '\n';
+        return 1;
+    }
+
+    auto text = sculk::reflection::properties::serialize(*config);
+    if (!text) {
+        std::cerr << text.error() << '\n';
+        return 1;
+    }
+    std::cout << *text;
+}
+```
 
 The file is UTF-8; standard escapes, Unicode surrogate pairs, continuations,
 comments and duplicate keys (last value wins) are supported. Values remain strings

@@ -9,6 +9,7 @@ option(REFLECTION_BUILD_TESTS "Build test executable" OFF)
 option(REFLECTION_ENABLE_JSONC "Enable JSONC reflection with libjsonc" OFF)
 option(REFLECTION_ENABLE_JSON "Enable JSON reflection with simdjson" OFF)
 option(REFLECTION_ENABLE_YAML "Enable YAML reflection with libfyaml" OFF)
+option(REFLECTION_ENABLE_TOML "Enable TOML reflection with toml11" OFF)
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -40,6 +41,37 @@ if(MSVC)
     target_compile_options(reflection INTERFACE /utf-8 /W4)
 elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
     target_compile_options(reflection INTERFACE -Wall -Wextra)
+endif()
+
+if(REFLECTION_ENABLE_TOML)
+    include(FetchContent)
+    FetchContent_Declare(toml11
+        GIT_REPOSITORY https://github.com/ToruNiina/toml11.git
+        GIT_TAG v4.4.0
+        SOURCE_SUBDIR reflection-no-subproject)
+    FetchContent_MakeAvailable(toml11)
+
+    set(toml11_sources
+        color context comments datetime error_info format literal location parser
+        region scanner serializer skip source_location syntax types value_t)
+    list(TRANSFORM toml11_sources PREPEND "${toml11_SOURCE_DIR}/src/")
+    list(TRANSFORM toml11_sources APPEND ".cpp")
+    add_library(reflection_toml11 STATIC ${toml11_sources})
+    set_target_properties(reflection_toml11 PROPERTIES
+        EXPORT_NAME toml11 CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_CLANG_TIDY "")
+    target_compile_definitions(reflection_toml11 PUBLIC TOML11_COMPILE_SOURCES)
+    target_include_directories(reflection_toml11 SYSTEM PUBLIC
+        $<BUILD_INTERFACE:${toml11_SOURCE_DIR}/include>
+        $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}/reflection-deps>)
+
+    if(MSVC)
+        target_compile_options(reflection_toml11 PUBLIC /utf-8 /Zc:preprocessor)
+    endif()
+
+    add_library(reflection_toml INTERFACE)
+    add_library(reflection::toml ALIAS reflection_toml)
+    set_target_properties(reflection_toml PROPERTIES EXPORT_NAME toml)
+    target_link_libraries(reflection_toml INTERFACE reflection::reflection reflection_toml11)
 endif()
 
 if(REFLECTION_ENABLE_JSON)
@@ -108,6 +140,53 @@ if(REFLECTION_ENABLE_YAML)
 
     if(NOT reflection_libfyaml_type STREQUAL "STATIC_LIBRARY")
         message(FATAL_ERROR "Reflection requires a static libfyaml target")
+    endif()
+
+    if(MSVC)
+        target_compile_options(fyaml PRIVATE /utf-8)
+
+        if(TARGET b3portable)
+            target_compile_options(b3portable PRIVATE /utf-8)
+        endif()
+
+        # The relocation function only compares addresses; no atomic object is accessed through these pointers.
+        set(dedup_source "${libfyaml_SOURCE_DIR}/src/allocator/fy-allocator-dedup.c")
+        set(dedup_patched "${CMAKE_CURRENT_BINARY_DIR}/reflection-fyaml/fy-allocator-dedup.c")
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${dedup_source}")
+        file(READ "${dedup_source}" dedup_content)
+
+        foreach(member IN ITEMS bloom_id buckets)
+            set(original "fy_arena_reloc_ptr(arenas, num_arenas, start, size, dtd->${member})")
+            set(replacement "fy_arena_reloc_ptr(arenas, num_arenas, start, size, (const void *)dtd->${member})")
+            string(FIND "${dedup_content}" "${original}" match)
+
+            if(match EQUAL -1)
+                message(FATAL_ERROR "libfyaml relocation source changed; review the MSVC atomic pointer fix")
+            endif()
+
+            string(REPLACE "${original}" "${replacement}" dedup_content "${dedup_content}")
+        endforeach()
+
+        file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/reflection-fyaml")
+
+        if(EXISTS "${dedup_patched}")
+            file(READ "${dedup_patched}" existing_dedup_content)
+        endif()
+
+        if(NOT "${dedup_content}" STREQUAL "${existing_dedup_content}")
+            file(WRITE "${dedup_patched}" "${dedup_content}")
+        endif()
+
+        get_target_property(fyaml_sources fyaml SOURCES)
+        list(FIND fyaml_sources "src/allocator/fy-allocator-dedup.c" dedup_index)
+
+        if(dedup_index EQUAL -1)
+            message(FATAL_ERROR "libfyaml dedup source not found; review the MSVC atomic pointer fix")
+        endif()
+
+        list(REMOVE_AT fyaml_sources ${dedup_index})
+        list(APPEND fyaml_sources "${dedup_patched}")
+        set_property(TARGET fyaml PROPERTY SOURCES "${fyaml_sources}")
     endif()
 
     set_target_properties(fyaml PROPERTIES PUBLIC_HEADER "${libfyaml_SOURCE_DIR}/include/libfyaml.h")
@@ -197,8 +276,25 @@ if(REFLECTION_BUILD_TESTS)
         target_link_libraries(reflection_tests PRIVATE reflection::yaml)
     endif()
 
+    if(REFLECTION_ENABLE_TOML)
+        target_sources(reflection_tests PRIVATE test/test_toml.cpp)
+        target_compile_definitions(reflection_tests PRIVATE REFLECTION_TEST_TOML)
+        target_link_libraries(reflection_tests PRIVATE reflection::toml)
+    endif()
+
     add_test(NAME reflection_tests COMMAND reflection_tests)
     set_tests_properties(reflection_tests PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+
+    if(REFLECTION_ENABLE_TOML)
+        add_test(NAME reflection_toml_install
+            COMMAND ${CMAKE_COMMAND}
+            "-DBUILD_DIR=${CMAKE_CURRENT_BINARY_DIR}"
+            "-DCONFIG=$<CONFIG>"
+            "-DGENERATOR=${CMAKE_GENERATOR}"
+            "-DCXX_COMPILER=${CMAKE_CXX_COMPILER}"
+            "-DEXECUTABLE_SUFFIX=${CMAKE_EXECUTABLE_SUFFIX}"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/test/check_toml_install.cmake")
+    endif()
 
     add_test(NAME reflection_header_install
         COMMAND ${CMAKE_COMMAND}
@@ -209,6 +305,7 @@ if(REFLECTION_BUILD_TESTS)
         "-DENABLE_JSON=${REFLECTION_ENABLE_JSON}"
         "-DENABLE_JSONC=${REFLECTION_ENABLE_JSONC}"
         "-DENABLE_YAML=${REFLECTION_ENABLE_YAML}"
+        "-DENABLE_TOML=${REFLECTION_ENABLE_TOML}"
         -P "${CMAKE_CURRENT_SOURCE_DIR}/test/check_header_install.cmake")
 
     if(MSVC)
@@ -285,6 +382,18 @@ if(REFLECTION_ENABLE_YAML)
         PUBLIC_HEADER DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
     install(DIRECTORY "${libfyaml_SOURCE_DIR}/include/libfyaml" DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}")
     install(FILES "${libfyaml_SOURCE_DIR}/LICENSE" DESTINATION "${CMAKE_INSTALL_DATADIR}/reflection/licenses" RENAME libfyaml.txt)
+endif()
+
+if(REFLECTION_ENABLE_TOML)
+    install(DIRECTORY include/sculk/reflection/toml
+        DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/sculk/reflection
+        COMPONENT reflection-headers)
+    install(TARGETS reflection_toml reflection_toml11 EXPORT reflectionTargets
+        ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
+    install(DIRECTORY "${toml11_SOURCE_DIR}/include/toml11"
+        DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/reflection-deps")
+    install(FILES "${toml11_SOURCE_DIR}/LICENSE"
+        DESTINATION "${CMAKE_INSTALL_DATADIR}/reflection/licenses" RENAME toml11.txt)
 endif()
 
 install(EXPORT reflectionTargets

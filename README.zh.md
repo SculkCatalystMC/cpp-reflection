@@ -15,13 +15,14 @@ Reflection 是一个 **C++23 纯头反射库**，用于在 C++ 结构与结构�
 | JSON                        | [simdjson](https://github.com/simdjson/simdjson) 5.4.1        | 静态库   | `REFLECTION_ENABLE_JSON`  | `reflection::json`       |
 | JSON with Comments（JSONC） | [libjsonc](https://github.com/SculkCatalystMC/libjsonc) 2.0.0 | 纯头文件 | `REFLECTION_ENABLE_JSONC` | `reflection::jsonc`      |
 | YAML                        | [libfyaml](https://github.com/pantoniou/libfyaml) 1.0.0-rc2   | 静态库   | `REFLECTION_ENABLE_YAML`  | `reflection::yaml`       |
+| TOML                        | [toml11](https://github.com/ToruNiina/toml11) 4.4.0           | 静态库   | `REFLECTION_ENABLE_TOML`  | `reflection::toml`       |
 | Properties                  | 内置                                                          | 纯头文件 | 始终可用                  | `reflection::reflection` |
 
 **后端类型**描述格式实现的提供方式：
 
 - **纯头：**通过头文件使用后端，无需单独编译或链接后端库。
-- **静态库：**后端需要编译并静态链接。因此启用 JSON 或 YAML 时需要构建对应后端，但运行时
-  不需要单独提供 simdjson 或 libfyaml 动态库。
+- **静态库：**后端需要编译并静态链接。启用 JSON、YAML 或 TOML 时需要构建对应后端，
+  但运行时不需要单独提供后端动态库。
 - **内置：**Properties 由本库自身实现，不依赖外部后端。
 
 外部格式选项默认均为 `OFF`，核心目标 `reflection::reflection` 不依赖任何外部后端。
@@ -41,6 +42,7 @@ include(FetchContent)
 set(REFLECTION_ENABLE_JSON ON CACHE BOOL "")
 set(REFLECTION_ENABLE_JSONC ON CACHE BOOL "")
 set(REFLECTION_ENABLE_YAML ON CACHE BOOL "")
+set(REFLECTION_ENABLE_TOML ON CACHE BOOL "")
 
 FetchContent_Declare(
     reflection
@@ -54,6 +56,7 @@ target_link_libraries(app PRIVATE
     reflection::json
     reflection::jsonc
     reflection::yaml
+    reflection::toml
 )
 ```
 
@@ -105,7 +108,7 @@ int main() {
 
 各格式分别提供 `serialization_options` 和 `deserialization_options`。JSON 默认使用数字
 表示枚举并输出紧凑文本，可用 `enum_cast_prefer_string`、`indent` 和 `ensure_ascii`
-调整；JSONC 和 YAML 默认优先使用枚举名称。
+调整；JSONC、YAML 和 TOML 默认优先使用枚举名称。
 显式传入 `json::load_options` 或 `yaml::load_options` 可使用与 JSONC 类似的创建和回写
 策略；默认 `always_rewrite` 可能替换无效输入。不传该选项的简单加载接口只读文件。
 
@@ -197,12 +200,93 @@ YAML 输入解析别名和合并键，支持与目标类型兼容的标准标量
 `yaml::serialize_all` 处理文档流。支持十进制、十六进制、八进制和二进制整数、
 数字分隔符、带符号十进制浮点数以及 `.inf`、`.nan`。
 
+## TOML
+
+启用 `REFLECTION_ENABLE_TOML`、链接 `reflection::toml`，并包含
+`<sculk/reflection/toml/reflection.hpp>`。`parse`、`deserialize`、`serialize`、
+`load_file` 和 `save_file` 支持以聚合类型或字符串键映射作为文档根节点；嵌套支持聚合类型、
+数组、映射、tuple、pair、枚举、`optional`、`variant` 以及 `renamed`、`annotated`、
+`ranged`、`dispatcher`。日期时间使用 toml11 的 `toml::local_date`、
+`toml::local_time`、`toml::local_datetime` 和 `toml::offset_datetime`。
+
+```cpp
+#include <sculk/reflection/toml/reflection.hpp>
+#include <iostream>
+#include <string>
+#include <vector>
+
+struct Server {
+    std::string host{"localhost"};
+    std::vector<int> ports{8080};
+};
+
+struct Config {
+    Server server;
+};
+
+int main() {
+    auto config = sculk::reflection::toml::parse<Config>(
+        "[server]\nhost = \"example.com\"\nports = [80, 443]\n");
+    if (!config) {
+        std::cerr << config.error() << '\n';
+        return 1;
+    }
+
+    auto text = sculk::reflection::toml::serialize(*config);
+    if (!text) {
+        std::cerr << text.error() << '\n';
+        return 1;
+    }
+    std::cout << *text;
+}
+```
+
+TOML 没有 null：缺失的 optional 重置，包含 `std::monostate` 的缺失 variant 选择它；
+空字段序列化时省略，数组元素为空则报错。整数必须在有符号 64 位范围内。字段反序列化失败时
+保留原值，继续处理其他字段并汇总错误；默认忽略未知字段。序列化和反序列化分别提供选项，
+并支持自定义键格式化器。浮点数输出使用双精度，无法准确表示的 `long double` 会报错；
+超过 9 位的小数秒也会报错，不会静默截断。
+
+保存已有文件时按键和未改变的数组元素匹配注释，对象元素还可按位置匹配。已有键的注释以文件
+为准，包括无注释的情况；无法安全保留注释时返回错误而不覆盖文件。回写可能规范化格式。
+对于 `[[array-of-tables]]`，若序列有 `annotated` 而元素没有，则首个表头的注释读取为
+序列注释。简单加载接口只读文件；`load_options` 提供创建和回写策略，默认 `always_rewrite`。
+
 ## Properties
 
 包含 `<sculk/reflection/properties/reflection.hpp>`，使用 `properties::parse`、
 `deserialize`、`serialize`、`load_file` 和 `save_file`；链接 `reflection::reflection`，
 无需外部依赖。根对象为平坦聚合类型，字段支持字符串、布尔、有限数值、枚举、optional、
 variant 及 `renamed`、`annotated`、`ranged`、`dispatcher`；不支持容器或嵌套对象。
+
+```cpp
+#include <sculk/reflection/properties/reflection.hpp>
+#include <iostream>
+#include <optional>
+#include <string>
+
+struct Config {
+    sculk::reflection::annotated<std::string, "Server host"> host{"localhost"};
+    int port{8080};
+    std::optional<bool> debug{};
+};
+
+int main() {
+    auto config = sculk::reflection::properties::parse<Config>(
+        "# Server host\nhost=example.com\nport=8080\ndebug=\n");
+    if (!config) {
+        std::cerr << config.error() << '\n';
+        return 1;
+    }
+
+    auto text = sculk::reflection::properties::serialize(*config);
+    if (!text) {
+        std::cerr << text.error() << '\n';
+        return 1;
+    }
+    std::cout << *text;
+}
+```
 
 文件使用 UTF-8，支持常见转义、Unicode 代理对、续行和注释；重复键以后一个值为准。
 解析后的值均为字符串，再转换为字段类型。空 optional 写成 `key=`，读取空值时重置，
