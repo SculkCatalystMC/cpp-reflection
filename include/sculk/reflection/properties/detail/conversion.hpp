@@ -12,6 +12,7 @@
 #include "sculk/reflection/dispatcher.hpp"
 #include "sculk/reflection/properties/detail/document.hpp"
 #include "sculk/reflection/properties/options.hpp"
+#include "sculk/reflection/properties/serializer.hpp"
 #include "sculk/reflection/ranged.hpp"
 #include "sculk/reflection/utils/string_utils.hpp"
 #include <charconv>
@@ -39,6 +40,12 @@ template <typename T>
 constexpr bool wrapper = adapters::renamed_traits<T>::value || annotated_type<T>::value || ranged_type<T>::value || dispatcher_type<T>::value;
 
 template <typename T>
+concept custom_string = !std::is_arithmetic_v<T> && requires(const T& value, std::string_view text) {
+    { serializer<T>::to_string(value) } -> std::convertible_to<std::string>;
+    { serializer<T>::from_string(text) } -> std::convertible_to<std::optional<T>>;
+};
+
+template <typename T>
 consteval bool accepts_absent() {
     using V = std::remove_cvref_t<T>;
     if constexpr (wrapper<V>) return accepts_absent<decltype(std::declval<V&>().storage())>();
@@ -48,7 +55,12 @@ consteval bool accepts_absent() {
 template <typename T>
 std::expected<void, std::string> read_value(T& target, std::string_view text, const deserialization_options& opts) {
     using V = std::remove_cvref_t<T>;
-    if constexpr (wrapper<V>) {
+    if constexpr (custom_string<V>) {
+        std::optional<V> candidate = serializer<V>::from_string(text);
+        if (!candidate) return std::unexpected("custom properties deserializer rejected value");
+        target = std::move(*candidate);
+        return {};
+    } else if constexpr (wrapper<V>) {
         auto result = read_value(target.storage(), text, opts);
         if (result) {
             if constexpr (ranged_type<V>::value) target.fix_range();
@@ -115,7 +127,8 @@ std::expected<void, std::string> read_value(T& target, std::string_view text, co
 template <typename T>
 std::expected<std::string, std::string> write_value(const T& value, const serialization_options& opts) {
     using V = std::remove_cvref_t<T>;
-    if constexpr (wrapper<V>) return write_value(value.storage(), opts);
+    if constexpr (custom_string<V>) return std::string(serializer<V>::to_string(value));
+    else if constexpr (wrapper<V>) return write_value(value.storage(), opts);
     else if constexpr (adapters::optional_traits<V>::value) {
         if (!value) return std::string{};
         return write_value(*value, opts);

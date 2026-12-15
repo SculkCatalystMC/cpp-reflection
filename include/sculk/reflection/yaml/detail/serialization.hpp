@@ -31,6 +31,35 @@ std::expected<void, std::string> write_key_comments(const T& value, fy_node* key
     return {};
 }
 
+template <typename T>
+std::expected<node_ptr, std::string> custom_comments(const T& value, std::expected<node_ptr, std::string> result, bool attach_comments) {
+    if constexpr (tagged_traits<T>::value) {
+        if (result && !value.tag.empty()) {
+            if (value.tag.front() != '!' || !valid_utf8(value.tag) || fy_node_set_tag(result->get(), value.tag.data(), value.tag.size()))
+                return std::unexpected("invalid YAML tag");
+        }
+    }
+    if constexpr (annotated_traits<T>::value) {
+        if (result && attach_comments) {
+            if (fy_node_get_type(result->get()) == FYNT_MAPPING) {
+                void* iter  = nullptr;
+                auto* first = fy_node_mapping_iterate(result->get(), &iter);
+                auto* key   = first ? fy_node_pair_key(first) : nullptr;
+                if (const char* comment = node_comment(key, fycp_top)) {
+                    std::string text(comment);
+                    auto*       key_token   = fy_node_get_start_token(key);
+                    auto*       value_token = fy_node_get_start_token(fy_node_pair_value(first));
+                    if (!key_token || !value_token || fy_token_set_comment(key_token, fycp_top, nullptr, 0)
+                        || fy_token_set_comment(value_token, fycp_right, text.data(), text.size()))
+                        return std::unexpected("cannot attach YAML mapping field comment");
+                }
+            }
+            if (auto comments = write_key_comments(value, result->get()); !comments) return std::unexpected(comments.error());
+        }
+    }
+    return result;
+}
+
 template <typename T, typename F>
 std::expected<node_ptr, std::string> write(
     fy_document*                 doc,
@@ -43,8 +72,9 @@ std::expected<node_ptr, std::string> write(
     attach_comments = attach_comments && !opts.ignore_comments;
     using V         = std::remove_cvref_t<T>;
     if constexpr (
-        traits::renamed_traits<V>::value || annotated_traits<V>::value || ranged_traits<V>::value || dispatcher_traits<V>::value
-        || tagged_traits<V>::value
+        (traits::renamed_traits<V>::value || annotated_traits<V>::value || ranged_traits<V>::value || dispatcher_traits<V>::value
+         || tagged_traits<V>::value)
+        && !has_custom<V>
     ) {
         auto result =
             write(doc, value.storage(), opts, formatter, attach_comments, comment_container || (annotated_traits<V>::value && attach_comments));
@@ -74,6 +104,18 @@ std::expected<node_ptr, std::string> write(
             }
         }
         return result;
+    } else if constexpr (has_custom<V> && extended::representation<serializer, V>().first == extended::conversion_kind::any_number) {
+        auto text = extended::to_representation<serializer>(value);
+        if (!extended::valid_number(text)) return std::unexpected("invalid number from custom YAML serializer");
+        node_ptr result(fy_node_create_scalar_copy(doc, text.data(), text.size()), fy_node_free);
+        if (!result) return std::unexpected("cannot allocate YAML scalar");
+        return custom_comments(value, std::move(result), attach_comments);
+    } else if constexpr (has_custom<V>) {
+        return custom_comments(
+            value,
+            write(doc, extended::to_representation<serializer>(value), opts, formatter, attach_comments, comment_container),
+            attach_comments
+        );
     } else if constexpr (traits::optional_traits<V>::value) {
         if (value) return write(doc, *value, opts, formatter);
         return write(doc, nullptr, opts, formatter);
@@ -82,10 +124,14 @@ std::expected<node_ptr, std::string> write(
         return std::visit([&](const auto& item) { return write(doc, item, opts, formatter, attach_comments, comment_container); }, value);
     } else if constexpr (std::same_as<V, std::monostate>) {
         return write(doc, nullptr, opts, formatter, attach_comments, comment_container);
-    } else if constexpr (traits::sequence_traits<V>::value || traits::vector_bool_traits<V>::value || traits::tuple_traits<V>::value) {
+    } else if constexpr (extended::string_convertible<V>) {
+        return write(doc, std::string(value), opts, formatter, attach_comments, comment_container);
+    } else if constexpr (
+        traits::sequence_traits<V>::value || traits::vector_bool_traits<V>::value || traits::tuple_traits<V>::value || extended::sequence<V>
+    ) {
         node_ptr result(comment_container ? fy_node_build_from_string(doc, "[]", 2) : fy_node_create_sequence(doc), fy_node_free);
         if (!result) return std::unexpected("cannot allocate YAML sequence");
-        std::expected<void, std::string> status;
+        std::expected<void, std::string> status{};
         auto                             append = [&](const auto& element) {
             if (!status) return;
             auto child = write(doc, element, opts, formatter);
@@ -107,7 +153,7 @@ std::expected<node_ptr, std::string> write(
             }
         if (!status) return std::unexpected(status.error());
         return result;
-    } else if constexpr (traits::map_traits<V>::value || (std::is_aggregate_v<V> && std::is_class_v<V>)) {
+    } else if constexpr (extended::associative<V> || (std::is_aggregate_v<V> && std::is_class_v<V>)) {
         node_ptr result(comment_container ? fy_node_build_from_string(doc, "{}", 2) : fy_node_create_mapping(doc), fy_node_free);
         if (!result) return std::unexpected("cannot allocate YAML mapping");
         std::expected<void, std::string> status;
@@ -139,6 +185,14 @@ std::expected<node_ptr, std::string> write(
         };
         if constexpr (traits::map_traits<V>::value) {
             for (const auto& [key, element] : value) append(key, element);
+        } else if constexpr (extended::associative<V>) {
+            std::unordered_set<std::string> names{};
+            for (const auto& [key, element] : value) {
+                auto name = extended::key_to_string<serializer>(key);
+                if (!name) return std::unexpected(name.error());
+                if (!names.emplace(*name).second) return std::unexpected("duplicate YAML stringified key");
+                append(*name, element);
+            }
         } else {
             constexpr auto count = aggregate::count<V>();
             static_assert(traits::unique_field_names<V>(std::make_index_sequence<count>{}), "YAML fields must have distinct names");

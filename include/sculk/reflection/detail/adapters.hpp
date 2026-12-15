@@ -183,7 +183,7 @@ std::expected<std::array<std::string, sizeof...(I)>, std::string> formatted_fiel
         else return std::string(std::invoke(formatter, aggregate::name<T, Index>()));
     };
     std::array<std::string, sizeof...(I)> names{make_name.template operator()<I>()...};
-    std::unordered_set<std::string_view>  unique;
+    std::unordered_set<std::string_view>  unique{};
     for (const auto& name : names)
         if (!unique.emplace(name).second) return std::unexpected("duplicate formatted field: " + name);
     return names;

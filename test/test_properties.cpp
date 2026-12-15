@@ -12,6 +12,23 @@
 namespace p = sculk::reflection::properties;
 namespace r = sculk::reflection;
 
+struct CustomPropertiesValue {
+    int number{};
+};
+template <>
+struct sculk::reflection::properties::serializer<CustomPropertiesValue> {
+    static std::string                          to_string(const CustomPropertiesValue& value) { return std::to_string(value.number); }
+    static std::optional<CustomPropertiesValue> from_string(std::string_view text) {
+        auto value = r::string_utils::str_to_num<int>(text);
+        if (!value) return std::nullopt;
+        return CustomPropertiesValue{*value};
+    }
+};
+struct CustomPropertiesConfig {
+    CustomPropertiesValue custom{7};
+    int                   other{};
+};
+
 enum class PropertiesMode { fast, safe };
 enum class PropertiesBool : bool { off, on };
 struct BoolEnumConfig {
@@ -39,6 +56,11 @@ struct PropertiesConfig {
 };
 
 int test_properties() {
+    CustomPropertiesConfig custom{};
+    auto                   custom_output = p::serialize(custom);
+    if (!custom_output || custom_output->find("custom=7\n") == std::string::npos) return 24;
+    if (!p::deserialize(custom, "custom=42\nother=3\n") || custom.custom.number != 42 || custom.other != 3) return 25;
+    if (p::deserialize(custom, "custom=bad\nother=4\n") || custom.custom.number != 42 || custom.other != 4) return 26;
     constexpr std::string_view input = "# heading\ncount=12\n! display\n"
                                        "display-name : hello\\ world\noptional=\nchoice=42\nmode=safe\nlimit=20\ntrigger=9\nlast=11\n# tail\n";
     PropertiesConfig           value;

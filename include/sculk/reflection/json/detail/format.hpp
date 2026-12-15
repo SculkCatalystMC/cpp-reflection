@@ -36,8 +36,8 @@ inline void format_output(std::string& output, const serialization_options& opts
     for (std::size_t i = 0; i < output.size(); ++i) {
         const auto ch = static_cast<unsigned char>(output[i]);
         if (opts.ensure_ascii && ch >= 0x80) {
-            std::uint32_t codepoint;
-            std::size_t   count;
+            std::uint32_t codepoint{};
+            std::size_t   count{};
             if (ch < 0xe0) {
                 codepoint = ch & 0x1f;
                 count     = 1;

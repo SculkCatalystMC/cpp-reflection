@@ -14,57 +14,71 @@ namespace sculk::reflection::toml::detail {
 template <typename T>
 bool matches_exact(const node& input) {
     using V = std::remove_cvref_t<T>;
-    if constexpr (traits::renamed_traits<V>::value || annotated_traits<V>::value || ranged_traits<V>::value || dispatcher_traits<V>::value)
+    if constexpr (
+        (traits::renamed_traits<V>::value || annotated_traits<V>::value || ranged_traits<V>::value || dispatcher_traits<V>::value) && !has_custom<V>
+    )
         return matches_exact<decltype(std::declval<V&>().storage())>(input);
+    else if constexpr (has_custom<V> && extended::representation<serializer, V>().first == extended::conversion_kind::any_number)
+        return input.is_integer() || input.is_floating();
+    else if constexpr (has_custom<V>) return matches_exact<extended::representation_t<serializer, V>>(input);
     else if constexpr (traits::optional_traits<V>::value) return matches_exact<typename V::value_type>(input);
     else if constexpr (std::same_as<V, bool>) return input.is_boolean();
     else if constexpr (std::is_integral_v<V>) return input.is_integer();
     else if constexpr (std::is_floating_point_v<V>) return input.is_floating();
-    else if constexpr (std::same_as<V, std::string>) return input.is_string();
+    else if constexpr (std::same_as<V, std::string> || extended::string_convertible<V>) return input.is_string();
     else if constexpr (std::is_enum_v<V>) return input.is_string() || input.is_integer();
     else if constexpr (std::same_as<V, ::toml::local_date>) return input.is_local_date();
     else if constexpr (std::same_as<V, ::toml::local_time>) return input.is_local_time();
     else if constexpr (std::same_as<V, ::toml::local_datetime>) return input.is_local_datetime();
     else if constexpr (std::same_as<V, ::toml::offset_datetime>) return input.is_offset_datetime();
-    else if constexpr (traits::sequence_traits<V>::value || traits::vector_bool_traits<V>::value || traits::tuple_traits<V>::value)
+    else if constexpr (
+        traits::sequence_traits<V>::value || traits::vector_bool_traits<V>::value || traits::tuple_traits<V>::value || extended::sequence<V>
+    )
         return input.is_array();
-    else if constexpr (traits::map_traits<V>::value || (std::is_aggregate_v<V> && std::is_class_v<V> && !std::same_as<V, std::monostate>))
+    else if constexpr (extended::associative<V> || (std::is_aggregate_v<V> && std::is_class_v<V> && !std::same_as<V, std::monostate>))
         return input.is_table();
     else return false;
+}
+
+template <typename T>
+void read_custom_comments(T& value, const node& input, const deserialization_options& opts) {
+    using V = std::remove_cvref_t<T>;
+    if constexpr (annotated_traits<V>::value) {
+        std::vector<std::string> comments;
+        if (!opts.ignore_comments) {
+            auto append_comments = [&](const auto& source) {
+                for (const auto& comment : source) {
+                    std::string_view text(comment);
+                    if (text.starts_with('#')) text.remove_prefix(1);
+                    if (text.starts_with(' ')) text.remove_prefix(1);
+                    if (text.ends_with('\n')) text.remove_suffix(1);
+                    comments.emplace_back(text);
+                }
+            };
+            append_comments(input.comments());
+            using Stored = std::remove_cvref_t<decltype(value.storage())>;
+            if constexpr (traits::sequence_traits<Stored>::value) {
+                using Element = typename Stored::value_type;
+                if constexpr (!annotated_traits<Element>::value) {
+                    if (input.is_array() && input.as_array_fmt(std::nothrow).fmt == ::toml::array_format::array_of_tables
+                        && !input.as_array(std::nothrow).empty())
+                        append_comments(input.as_array(std::nothrow).front().comments());
+                }
+            }
+        }
+        value.set_comments(comments);
+    }
 }
 
 template <typename T, typename F>
 std::expected<void, std::string> read(T& value, const node& input, const deserialization_options& opts, F& formatter) {
     using V = std::remove_cvref_t<T>;
-    if constexpr (traits::renamed_traits<V>::value || annotated_traits<V>::value || ranged_traits<V>::value || dispatcher_traits<V>::value) {
+    if constexpr (
+        (traits::renamed_traits<V>::value || annotated_traits<V>::value || ranged_traits<V>::value || dispatcher_traits<V>::value) && !has_custom<V>
+    ) {
         auto result = read(value.storage(), input, opts, formatter);
-        if constexpr (annotated_traits<V>::value) {
-            if (result) {
-                std::vector<std::string> comments;
-                if (!opts.ignore_comments) {
-                    auto append_comments = [&](const auto& source) {
-                        for (const auto& comment : source) {
-                            std::string_view text(comment);
-                            if (text.starts_with('#')) text.remove_prefix(1);
-                            if (text.starts_with(' ')) text.remove_prefix(1);
-                            if (text.ends_with('\n')) text.remove_suffix(1);
-                            comments.emplace_back(text);
-                        }
-                    };
-                    append_comments(input.comments());
-                    using Stored = std::remove_cvref_t<decltype(value.storage())>;
-                    if constexpr (traits::sequence_traits<Stored>::value) {
-                        using Element = typename Stored::value_type;
-                        if constexpr (!annotated_traits<Element>::value) {
-                            if (input.is_array() && input.as_array_fmt(std::nothrow).fmt == ::toml::array_format::array_of_tables
-                                && !input.as_array(std::nothrow).empty())
-                                append_comments(input.as_array(std::nothrow).front().comments());
-                        }
-                    }
-                }
-                value.set_comments(comments);
-            }
-        }
+        if constexpr (annotated_traits<V>::value)
+            if (result) read_custom_comments(value, input, opts);
         if constexpr (ranged_traits<V>::value) {
             if (result) value.fix_range();
         }
@@ -72,6 +86,34 @@ std::expected<void, std::string> read(T& value, const node& input, const deseria
             if (result) value.call();
         }
         return result;
+    } else if constexpr (has_custom<V> && extended::representation<serializer, V>().first == extended::conversion_kind::any_number) {
+        if (!input.is_integer() && !input.is_floating()) return std::unexpected("expected a TOML number");
+        char                 buffer[128];
+        std::to_chars_result formatted{};
+        // The end pointer is one past the fixed-size buffer.
+        // NOLINTBEGIN(cppcoreguidelines-pro-bounds-pointer-arithmetic)
+        if (input.is_integer()) formatted = std::to_chars(buffer, buffer + sizeof(buffer), input.as_integer(std::nothrow));
+        else {
+            auto number = input.as_floating(std::nothrow);
+            if (!std::isfinite(number)) return std::unexpected("non-finite TOML number cannot use any_number");
+            formatted = std::to_chars(buffer, buffer + sizeof(buffer), number, std::chars_format::general, std::numeric_limits<double>::max_digits10);
+        }
+        // NOLINTEND(cppcoreguidelines-pro-bounds-pointer-arithmetic)
+        if (formatted.ec != std::errc{}) return std::unexpected("cannot format TOML number");
+        auto converted = serializer<V>::from_any_number(std::string_view(buffer, static_cast<std::size_t>(formatted.ptr - buffer)));
+        if (!converted) return std::unexpected("custom TOML conversion failed");
+        value = std::move(*converted);
+        if constexpr (annotated_traits<V>::value) read_custom_comments(value, input, opts);
+        return {};
+    } else if constexpr (has_custom<V>) {
+        using R = extended::representation_t<serializer, V>;
+        R representation{};
+        if (auto result = read(representation, input, opts, formatter); !result) return result;
+        auto converted = extended::from_representation<serializer, V>(representation);
+        if (!converted) return std::unexpected("custom TOML conversion failed");
+        value = std::move(*converted);
+        if constexpr (annotated_traits<V>::value) read_custom_comments(value, input, opts);
+        return {};
     } else if constexpr (traits::optional_traits<V>::value) {
         auto candidate = value;
         if (!candidate) candidate.emplace();
@@ -101,7 +143,7 @@ std::expected<void, std::string> read(T& value, const node& input, const deseria
         if (!input.is_boolean()) return std::unexpected("expected TOML boolean");
         value = input.as_boolean(std::nothrow);
         return {};
-    } else if constexpr (std::same_as<V, std::string>) {
+    } else if constexpr (std::same_as<V, std::string> || extended::string_convertible<V>) {
         if (!input.is_string()) return std::unexpected("expected TOML string");
         value = input.as_string(std::nothrow);
         return {};
@@ -151,6 +193,21 @@ std::expected<void, std::string> read(T& value, const node& input, const deseria
         if (input.as_offset_datetime_fmt(std::nothrow).subsecond_precision > 9) return std::unexpected("TOML datetime exceeds nanosecond precision");
         value = input.as_offset_datetime(std::nothrow);
         return {};
+    } else if constexpr (extended::sequence<V>) {
+        if (!input.is_array()) return std::unexpected("expected TOML array");
+        V           candidate = extended::empty_like(value);
+        auto        existing  = value.begin();
+        std::size_t index{};
+        for (const auto& item : input.as_array(std::nothrow)) {
+            typename V::value_type element{};
+            if (existing != value.end()) element = *existing++;
+            if (auto result = read(element, item, opts, formatter); !result)
+                return std::unexpected("array item " + std::to_string(index) + ": " + result.error());
+            extended::append(candidate, std::move(element));
+            ++index;
+        }
+        value = std::move(candidate);
+        return {};
     } else if constexpr (traits::sequence_traits<V>::value || traits::vector_bool_traits<V>::value || traits::tuple_traits<V>::value) {
         if (!input.is_array()) return std::unexpected("expected TOML array");
         const auto& array     = input.as_array(std::nothrow);
@@ -179,13 +236,20 @@ std::expected<void, std::string> read(T& value, const node& input, const deseria
         }
         value = std::move(candidate);
         return {};
-    } else if constexpr (traits::map_traits<V>::value) {
+    } else if constexpr (extended::associative<V>) {
         if (!input.is_table()) return std::unexpected("expected TOML table");
-        V candidate = value;
-        candidate.clear();
+        V candidate = extended::empty_like(value);
         for (const auto& [key, child] : input.as_table(std::nothrow)) {
-            auto& field = candidate[key];
-            if (auto result = read(field, child, opts, formatter); !result) return std::unexpected("key '" + key + "': " + result.error());
+            if constexpr (traits::map_traits<V>::value) {
+                auto& field = candidate[key];
+                if (auto result = read(field, child, opts, formatter); !result) return std::unexpected("key '" + key + "': " + result.error());
+            } else {
+                auto converted = extended::key_from_string<serializer, typename V::key_type>(key, opts.enum_cast_case_sensitive);
+                if (!converted) return std::unexpected("invalid TOML key: " + key);
+                auto [it, inserted] = candidate.emplace(std::move(*converted), typename V::mapped_type{});
+                if (!inserted) return std::unexpected("duplicate converted TOML key: " + key);
+                if (auto result = read(it->second, child, opts, formatter); !result) return std::unexpected("key '" + key + "': " + result.error());
+            }
         }
         value = std::move(candidate);
         return {};

@@ -129,9 +129,11 @@ Passing `json::load_options` or `yaml::load_options` explicitly enables the
 same creation and rewrite policies as JSONC; their `always_rewrite` default can
 replace invalid input. The simpler load overload only reads the file.
 
-The adapter supports primitives, strings, enums, aggregates, `renamed`,
-`vector`, `array`, `optional`, `variant`, string-keyed maps, tuples and pairs.
-It does not currently support `annotated`, `ranged` or `dispatcher`.
+The adapter supports primitives, aggregates, wrappers, optional and variant
+values, tuples, pairs and compatible sequence and associative containers.
+Map keys may be converted to and from strings. Specialize `json::serializer<T>`
+to select a representation for a custom type; its `to_string` and `from_string`
+functions can also customize map keys. JSON does not retain comments.
 
 ## JSON with Comments
 
@@ -179,7 +181,8 @@ Include `<sculk/reflection/yaml/reflection.hpp>` and use `yaml::parse<T>`,
 `yaml::deserialize`, `yaml::serialize`, `yaml::load_file`, or `yaml::save_file`.
 The adapter supports aggregates, `renamed`, `annotated`, `ranged`, `dispatcher`,
 enums, primitives, strings, optional and variant values, vectors, arrays, tuples, pairs,
-and string-keyed maps.
+and compatible sequence and associative containers with string-convertible keys.
+Specialize `yaml::serializer<T>` for custom conversions.
 
 ```cpp
 #include <sculk/reflection/yaml/reflection.hpp>
@@ -234,11 +237,13 @@ separators, signed decimal floating-point values, and `.inf` and `.nan`.
 Enable `REFLECTION_ENABLE_TOML`, link `reflection::toml`, and include
 `<sculk/reflection/toml/reflection.hpp>`. The `parse`, `deserialize`, `serialize`,
 `load_file`, and `save_file` interfaces accept reflected aggregates or
-string-keyed maps at the document root. Nested aggregates, arrays, maps,
+compatible maps at the document root. Nested aggregates, arrays, maps,
 tuples, pairs, enums, `optional`, `variant`, `renamed`, `annotated`, `ranged`
 and `dispatcher` are supported. toml11's `toml::local_date`,
 `toml::local_time`, `toml::local_datetime` and `toml::offset_datetime` types
 represent TOML dates and times.
+Compatible sequence and associative containers are supported; specialize
+`toml::serializer<T>` for custom conversions.
 
 ```cpp
 #include <sculk/reflection/toml/reflection.hpp>
@@ -298,6 +303,8 @@ Include `<sculk/reflection/properties/reflection.hpp>` and use `properties::pars
 no external backend is required. The root is a flat aggregate of strings, booleans,
 finite numbers, enums, optional and variant values, with `renamed`, `annotated`,
 `ranged` and `dispatcher` wrappers. Containers and nested objects are unsupported.
+Specialize `properties::serializer<T>` with `to_string` and `from_string`
+to convert a custom field to and from a single properties value.
 
 ```cpp
 #include <sculk/reflection/properties/reflection.hpp>

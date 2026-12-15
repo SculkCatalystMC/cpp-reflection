@@ -9,6 +9,8 @@
 
 #include "sculk/reflection/detail/adapters.hpp"
 #include "sculk/reflection/detail/enum.hpp"
+#include "sculk/reflection/json/detail/deserialization.hpp"
+#include "sculk/reflection/json/detail/serializer.hpp"
 #include "sculk/reflection/json/options.hpp"
 
 #include <simdjson.h>
@@ -21,6 +23,7 @@
 #include <string>
 #include <string_view>
 #include <type_traits>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -39,23 +42,33 @@ using reflection::detail::adapters::vector_bool_traits;
 template <typename T>
 bool is_null_field(const T& value) {
     using V = std::remove_cvref_t<T>;
-    if constexpr (renamed_traits<V>::value) return is_null_field(value.storage());
-    else if constexpr (optional_traits<V>::value) return !value || is_null_field(*value);
-    else if constexpr (reflection::detail::adapters::variant_traits<V>::value)
+    if constexpr (std::same_as<V, std::nullptr_t> || std::same_as<V, std::monostate>) return true;
+    else if constexpr (
+        custom_count<V> == 0 && (renamed_traits<V>::value || annotated_traits<V>::value || dispatcher_traits<V>::value || ranged_traits<V>::value)
+    )
+        return is_null_field(value.storage());
+    else if constexpr (custom_count<V> == 0 && optional_traits<V>::value) return !value || is_null_field(*value);
+    else if constexpr (custom_count<V> == 0 && reflection::detail::adapters::variant_traits<V>::value)
         return !value.valueless_by_exception() && std::visit([](const auto& item) { return is_null_field(item); }, value);
-    else return std::same_as<V, std::nullptr_t> || std::same_as<V, std::monostate>;
+    else return false;
 }
 
 template <bool SortKeys, typename T, typename F>
 std::expected<void, std::string>
 write_value(simdjson::builder::string_builder& builder, const T& value, const serialization_options& opts, F& formatter) {
     using V = std::remove_cvref_t<T>;
-    if constexpr (renamed_traits<V>::value) {
+    static_assert(
+        std::is_arithmetic_v<V> || std::same_as<V, std::nullptr_t> || std::same_as<V, std::monostate> || custom_count<V> <= 1,
+        "JSON serializer must define exactly one conversion pair"
+    );
+    if constexpr (
+        (renamed_traits<V>::value || annotated_traits<V>::value || ranged_traits<V>::value || dispatcher_traits<V>::value) && custom_count<V> == 0
+    ) {
         return write_value<SortKeys>(builder, value.storage(), opts, formatter);
-    } else if constexpr (optional_traits<V>::value) {
+    } else if constexpr (optional_traits<V>::value && custom_count<V> == 0) {
         if (value) return write_value<SortKeys>(builder, *value, opts, formatter);
         builder.append_null();
-    } else if constexpr (reflection::detail::adapters::variant_traits<V>::value) {
+    } else if constexpr (reflection::detail::adapters::variant_traits<V>::value && custom_count<V> == 0) {
         if (value.valueless_by_exception()) return std::unexpected("variant has no value");
         return std::visit([&](const auto& item) { return write_value<SortKeys>(builder, item, opts, formatter); }, value);
     } else if constexpr (std::same_as<V, std::nullptr_t> || std::same_as<V, std::monostate>) {
@@ -68,8 +81,28 @@ write_value(simdjson::builder::string_builder& builder, const T& value, const se
     } else if constexpr (std::is_floating_point_v<V>) {
         if (!std::isfinite(value)) return std::unexpected("non-finite numbers cannot be serialized");
         builder.append(static_cast<double>(value));
-    } else if constexpr (std::same_as<V, std::string> || std::same_as<V, std::string_view>) {
+    } else if constexpr ((std::same_as<V, std::string> || std::same_as<V, std::string_view>) && custom_count<V> == 0) {
         builder.escape_and_append_with_quotes(std::string_view(value));
+    } else if constexpr (custom_boolean<V>) {
+        return write_value<SortKeys>(builder, static_cast<bool>(serializer<V>::to_boolean(value)), opts, formatter);
+    } else if constexpr (custom_signed<V>) {
+        return write_value<SortKeys>(builder, static_cast<std::int64_t>(serializer<V>::to_signed(value)), opts, formatter);
+    } else if constexpr (custom_unsigned<V>) {
+        return write_value<SortKeys>(builder, static_cast<std::uint64_t>(serializer<V>::to_unsigned(value)), opts, formatter);
+    } else if constexpr (custom_float<V>) {
+        return write_value<SortKeys>(builder, static_cast<long double>(serializer<V>::to_float(value)), opts, formatter);
+    } else if constexpr (custom_string<V>) {
+        return write_value<SortKeys>(builder, static_cast<std::string>(serializer<V>::to_string(value)), opts, formatter);
+    } else if constexpr (custom_number<V>) {
+        std::string number = serializer<V>::to_any_number(value);
+        if (!valid_number_token(number) || number.empty() || number.back() == ' ' || number.back() == '\t' || number.back() == '\r'
+            || number.back() == '\n')
+            return std::unexpected("invalid number from custom serializer");
+        builder.append_raw(number);
+    } else if constexpr (custom_array<V>) {
+        return write_value<SortKeys>(builder, serializer<V>::to_array(value), opts, formatter);
+    } else if constexpr (custom_object<V>) {
+        return write_value<SortKeys>(builder, serializer<V>::to_object(value), opts, formatter);
     } else if constexpr (std::is_enum_v<V>) {
         if (opts.enum_cast_prefer_string) {
             if (auto name = enum_detail::to_name(value)) {
@@ -78,7 +111,7 @@ write_value(simdjson::builder::string_builder& builder, const T& value, const se
             }
         }
         return write_value<SortKeys>(builder, std::to_underlying(value), opts, formatter);
-    } else if constexpr (sequence_traits<V>::value || vector_bool_traits<V>::value) {
+    } else if constexpr (sequence_traits<V>::value || vector_bool_traits<V>::value || mutable_sequence<V>) {
         builder.start_array();
         bool first = true;
         for (const auto& item : value) {
@@ -130,6 +163,30 @@ write_value(simdjson::builder::string_builder& builder, const T& value, const se
             }
         }
         builder.end_object();
+    } else if constexpr (associative<V>) {
+        using entry_type = typename V::value_type;
+        std::vector<std::pair<std::string, const entry_type*>> entries{};
+        std::unordered_set<std::string>                        names{};
+        for (const auto& entry : value) {
+            if (!opts.keep_null && is_null_field(entry.second)) continue;
+            auto name = key_to_string(entry.first);
+            if (!name) return std::unexpected(std::move(name.error()));
+            if (!names.emplace(*name).second) return std::unexpected("duplicate serialized map key: " + *name);
+            entries.emplace_back(std::move(*name), std::addressof(entry));
+        }
+        if constexpr (SortKeys) std::ranges::sort(entries, {}, [](const auto& entry) -> const std::string& { return entry.first; });
+        builder.start_object();
+        bool first = true;
+        for (const auto& [name, entry] : entries) {
+            if (!first) builder.append_comma();
+            first = false;
+            builder.escape_and_append_with_quotes(name);
+            builder.append_colon();
+            if (auto status = write_value<SortKeys>(builder, entry->second, opts, formatter); !status) return status;
+        }
+        builder.end_object();
+    } else if constexpr (string_convertible<V>) {
+        return write_value<SortKeys>(builder, std::string(value), opts, formatter);
     } else if constexpr (std::is_aggregate_v<V> && std::is_class_v<V>) {
         constexpr auto count = aggregate::count<V>();
         static_assert(unique_field_names<V>(std::make_index_sequence<count>{}), "JSON reflection fields must have distinct names");

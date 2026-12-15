@@ -54,10 +54,11 @@ template <typename T>
 }
 
 /**
- * @brief Serialize a reflected object or string-keyed map as a TOML document.
+ * @brief Serialize a reflected object or map as a TOML document.
  * @return UTF-8 TOML or a diagnostic.
  * @note Empty object fields are omitted. Empty values inside arrays are errors.
  * Dates and times use toml11's local_date, local_time, local_datetime and offset_datetime types.
+ * Keys are stringified; specialize toml::serializer<T> for custom values or keys.
  */
 template <typename T, reflection::detail::adapters::key_formatter F>
 [[nodiscard]] std::expected<std::string, std::string> serialize(const T& value, F&& formatter, const serialization_options& opts = {}) {

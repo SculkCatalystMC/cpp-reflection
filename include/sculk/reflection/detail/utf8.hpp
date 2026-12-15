@@ -18,8 +18,8 @@ inline bool valid_utf8(std::string_view text) {
     while (i < text.size()) {
         const auto first = static_cast<unsigned char>(text[i++]);
         if (first < 0x80) continue;
-        std::size_t count;
-        unsigned    value, minimum;
+        std::size_t count{};
+        unsigned    value{}, minimum{};
         if (first >= 0xc2 && first <= 0xdf) {
             count   = 1;
             value   = first & 0x1f;

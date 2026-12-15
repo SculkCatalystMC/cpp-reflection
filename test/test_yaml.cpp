@@ -8,8 +8,11 @@
 #include "sculk/reflection/yaml/reflection.hpp"
 #include "tests.hpp"
 
+#include <deque>
 #include <iostream>
 #include <limits>
+#include <list>
+#include <set>
 
 namespace y = sculk::reflection::yaml;
 namespace r = sculk::reflection;
@@ -103,7 +106,216 @@ struct YamlContainers {
     r::ranged<int, 0, 10>                     limited{0};
 };
 
+struct YamlCustom {
+    int number{};
+};
+template <>
+struct sculk::reflection::yaml::serializer<YamlCustom> {
+    static std::string               to_string(const YamlCustom& value) { return std::to_string(value.number); }
+    static std::optional<YamlCustom> from_string(std::string_view text) {
+        if (text == "bad") return std::nullopt;
+        auto number = r::string_utils::str_to_num<int>(text);
+        if (!number) return std::nullopt;
+        return YamlCustom{*number};
+    }
+};
+struct YamlCustomObject {
+    int number{};
+};
+struct YamlNumber {
+    std::string text;
+};
+struct YamlPreference {
+    bool flag{};
+};
+template <>
+struct sculk::reflection::yaml::serializer<YamlPreference> {
+    static bool                          to_boolean(const YamlPreference& value) { return value.flag; }
+    static std::optional<YamlPreference> from_boolean(bool value) { return YamlPreference{value}; }
+    static std::string                   to_string(const YamlPreference&) { return "other"; }
+    static std::optional<YamlPreference> from_string(std::string_view) { return YamlPreference{false}; }
+};
+template <>
+struct sculk::reflection::yaml::serializer<YamlNumber> {
+    static std::string               to_any_number(const YamlNumber& value) { return value.text; }
+    static std::optional<YamlNumber> from_any_number(std::string_view text) { return YamlNumber{std::string(text)}; }
+};
+struct YamlKey {
+    int  number{};
+    auto operator<=>(const YamlKey&) const = default;
+};
+template <>
+struct sculk::reflection::yaml::serializer<YamlKey> {
+    static std::string            to_string(const YamlKey& value) { return value.number < 0 ? "duplicate" : std::to_string(value.number); }
+    static std::optional<YamlKey> from_string(std::string_view text) {
+        auto number = r::string_utils::str_to_num<int>(text);
+        if (!number) return std::nullopt;
+        return YamlKey{*number};
+    }
+};
+template <>
+struct sculk::reflection::yaml::serializer<YamlCustomObject> {
+    static std::map<std::string, int> to_object(const YamlCustomObject& value) {
+        return {
+            {"number", value.number}
+        };
+    }
+    static std::optional<YamlCustomObject> from_object(const std::map<std::string, int>& value) {
+        auto found = value.find("number");
+        if (found == value.end()) return std::nullopt;
+        return YamlCustomObject{found->second};
+    }
+};
+struct YamlNarrowSigned {
+    int value{};
+};
+struct YamlNarrowUnsigned {
+    unsigned value{};
+};
+struct YamlNarrowFloat {
+    float value{};
+};
+template <>
+struct sculk::reflection::yaml::serializer<YamlNarrowSigned> {
+    static std::int64_t                    to_signed(const YamlNarrowSigned& v) { return v.value; }
+    static std::optional<YamlNarrowSigned> from_signed(std::int8_t v) { return YamlNarrowSigned{v}; }
+};
+template <>
+struct sculk::reflection::yaml::serializer<YamlNarrowUnsigned> {
+    static std::uint64_t                     to_unsigned(const YamlNarrowUnsigned& v) { return v.value; }
+    static std::optional<YamlNarrowUnsigned> from_unsigned(std::uint8_t v) { return YamlNarrowUnsigned{v}; }
+};
+template <>
+struct sculk::reflection::yaml::serializer<YamlNarrowFloat> {
+    static long double                    to_float(const YamlNarrowFloat& v) { return v.value; }
+    static std::optional<YamlNarrowFloat> from_float(float v) { return YamlNarrowFloat{v}; }
+};
+struct YamlNarrowValues {
+    YamlNarrowSigned   signed_value{7};
+    YamlNarrowUnsigned unsigned_value{8};
+    YamlNarrowFloat    float_value{9};
+    int                last{10};
+};
+using YamlWrapped = r::renamed<int, "custom-wrapper">;
+template <>
+struct sculk::reflection::yaml::serializer<YamlWrapped> {
+    static std::string                to_string(const YamlWrapped&) { return "special"; }
+    static std::optional<YamlWrapped> from_string(std::string_view text) {
+        if (text != "special") return std::nullopt;
+        return YamlWrapped{73};
+    }
+};
+struct YamlWrappedValue {
+    YamlWrapped wrapped{1};
+};
+using YamlCustomAnnotated = r::annotated<int, "yaml wrapper comment">;
+template <>
+struct sculk::reflection::yaml::serializer<YamlCustomAnnotated> {
+    static std::string                        to_string(const YamlCustomAnnotated&) { return "annotated-special"; }
+    static std::optional<YamlCustomAnnotated> from_string(std::string_view text) {
+        if (text != "annotated-special") return std::nullopt;
+        return YamlCustomAnnotated{73};
+    }
+};
+struct YamlCustomAnnotatedValue {
+    YamlCustomAnnotated value{1};
+};
+using YamlCustomTagged = y::tagged<std::string>;
+template <>
+struct sculk::reflection::yaml::serializer<YamlCustomTagged> {
+    static std::string                     to_string(const YamlCustomTagged&) { return "tagged-special"; }
+    static std::optional<YamlCustomTagged> from_string(std::string_view text) {
+        if (text != "tagged-special") return std::nullopt;
+        return YamlCustomTagged{"", "decoded"};
+    }
+};
+struct YamlCustomTaggedValue {
+    YamlCustomTagged value{"!custom", "original"};
+};
+struct YamlExtended {
+    std::list<int>                 sequence{1, 2};
+    std::set<int>                  unique{3, 4};
+    std::map<int, std::deque<int>> mapping{
+        {1, {5, 6}}
+    };
+    r::annotated<YamlCustom, "custom comment"> custom{YamlCustom{7}};
+    YamlCustomObject                           object{8};
+    int                                        last{9};
+};
+
 int test_yaml() {
+    YamlExtended extended_value{};
+    auto         extended_output = y::serialize(extended_value);
+    auto         extended_read   = extended_output ? y::parse<YamlExtended>(*extended_output)
+                                                   : std::expected<YamlExtended, std::string>(std::unexpected(extended_output.error()));
+    if (!extended_read || extended_read->sequence != extended_value.sequence || extended_read->unique != extended_value.unique
+        || extended_read->mapping != extended_value.mapping || extended_read->custom.storage().number != 7
+        || extended_read->custom.get_comments() != std::vector<std::string>{"custom comment"} || extended_read->object.number != 8)
+        return 201;
+    auto extended_error = y::deserialize(extended_value, "sequence: [1, bad]\nmapping: {bad: [3]}\ncustom: bad\nlast: 12\n");
+    if (extended_error || extended_value.sequence != std::list<int>{1, 2} || extended_value.mapping != std::map<int, std::deque<int>>{{1, {5, 6}}}
+        || extended_value.custom.storage().number != 7 || extended_value.custom.get_comments() != std::vector<std::string>{"custom comment"} || extended_value.last != 12)
+        return 202;
+    if (y::parse<std::map<int, int>>("{'1': 1, '01': 2}")) return 203;
+    std::map<YamlKey, int> keys{
+        {YamlKey{1}, 2}
+    };
+    auto keys_output = y::serialize(keys);
+    auto keys_read   = keys_output ? y::parse<std::map<YamlKey, int>>(*keys_output)
+                                   : std::expected<std::map<YamlKey, int>, std::string>(std::unexpected(keys_output.error()));
+    if (!keys_read || *keys_read != keys
+        || y::serialize(
+            std::map<YamlKey, int>{
+                {YamlKey{-1}, 1},
+                {YamlKey{-2}, 2}
+    }
+        ))
+        return 204;
+    std::map<bool, int> bool_keys{
+        {false, 1},
+        {true,  2}
+    };
+    auto bool_output = y::serialize(bool_keys);
+    auto bool_read   = bool_output ? y::parse<std::map<bool, int>>(*bool_output)
+                                   : std::expected<std::map<bool, int>, std::string>(std::unexpected(bool_output.error()));
+    if (!bool_read || *bool_read != bool_keys || y::parse<std::map<bool, int>>("{yes: 1}")) return 205;
+    auto precise_number = y::serialize(YamlNumber{"123456789012345678901234567890"});
+    auto number_read =
+        precise_number ? y::parse<YamlNumber>(*precise_number) : std::expected<YamlNumber, std::string>(std::unexpected(precise_number.error()));
+    if (!number_read || number_read->text != "123456789012345678901234567890" || y::serialize(YamlNumber{"1x"}) || y::parse<YamlNumber>("\"123\""))
+        return 206;
+    auto preference_output = y::serialize(YamlPreference{true});
+    auto preference_read   = preference_output ? y::parse<YamlPreference>(*preference_output)
+                                               : std::expected<YamlPreference, std::string>(std::unexpected(preference_output.error()));
+    if (!preference_read || !preference_read->flag) return 207;
+    YamlNarrowValues narrow{};
+    auto             narrow_error = y::deserialize(narrow, "signed_value: 128\nunsigned_value: 256\nfloat_value: 1.0e40\nlast: 11\n");
+    if (narrow_error || narrow.signed_value.value != 7 || narrow.unsigned_value.value != 8 || narrow.float_value.value != 9 || narrow.last != 11)
+        return 208;
+    if (y::deserialize(narrow, "signed_value: -129\n") || narrow.signed_value.value != 7) return 209;
+    if (y::deserialize(narrow, "float_value: 1.0e-50\n") || narrow.float_value.value != 9) return 213;
+    if (!y::deserialize(narrow, "signed_value: -128\nunsigned_value: 255\nfloat_value: 1.5\n") || narrow.signed_value.value != -128
+        || narrow.unsigned_value.value != 255 || narrow.float_value.value != 1.5F)
+        return 210;
+    auto repeated_set = y::parse<std::set<int>>("[1, 1, 2]");
+    if (!repeated_set || *repeated_set != std::set<int>{1, 2}) return 211;
+    auto wrapped_output = y::serialize(YamlWrappedValue{});
+    auto wrapped_read   = wrapped_output ? y::parse<YamlWrappedValue>(*wrapped_output)
+                                         : std::expected<YamlWrappedValue, std::string>(std::unexpected(wrapped_output.error()));
+    if (!wrapped_output || wrapped_output->find("special") == std::string::npos || !wrapped_read || *wrapped_read->wrapped != 73) return 212;
+    auto custom_wrapper_variant = y::parse<std::variant<int, YamlWrapped>>("\"special\"");
+    if (!custom_wrapper_variant || custom_wrapper_variant->index() != 1 || *std::get<1>(*custom_wrapper_variant) != 73) return 214;
+    auto annotated_output = y::serialize(YamlCustomAnnotatedValue{});
+    auto annotated_custom = annotated_output ? y::parse<YamlCustomAnnotatedValue>(*annotated_output)
+                                             : std::expected<YamlCustomAnnotatedValue, std::string>(std::unexpected(annotated_output.error()));
+    if (!annotated_custom || *annotated_custom->value != 73
+        || annotated_custom->value.get_comments() != std::vector<std::string>{"yaml wrapper comment"})
+        return 215;
+    auto tagged_custom_output = y::serialize(YamlCustomTaggedValue{});
+    auto tagged_custom = tagged_custom_output ? y::parse<YamlCustomTaggedValue>(*tagged_custom_output)
+                                              : std::expected<YamlCustomTaggedValue, std::string>(std::unexpected(tagged_custom_output.error()));
+    if (!tagged_custom || tagged_custom->value.tag != "!custom" || tagged_custom->value.value != "decoded") return 216;
+
     YamlErrorAggregation errors;
     auto                 error_result = y::deserialize(errors, "first: bad\nitems: [1, bad]\nlast: 99\nchoice: null\n");
     if (error_result || error_result.error().find("first") == std::string::npos || error_result.error().find("items") == std::string::npos

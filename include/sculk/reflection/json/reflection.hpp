@@ -34,6 +34,24 @@ namespace sculk::reflection::json {
  * numbers are rejected. Optionals, sequences and tuples must be copy-constructible
  * and move-assignable to retain their previous contents on failure. Variant
  * alternatives must be default-constructible. Allocation exceptions propagate.
+ * Mutable push_back/insert sequences and sets are read into a cleared copy;
+ * fixed arrays and tuples retain exact-size checks. Map keys must be strings,
+ * enums, booleans, integers, finite floating-point values, bidirectionally
+ * string-convertible types, or have a JSON string serializer. Boolean keys are
+ * "true"/"false"; numeric keys are complete decimal strings and floating
+ * keys must be finite. Associative containers may provide try_emplace(key) or
+ * emplace(key, value). Duplicate input or converted keys are rejected.
+ * annotated comments are preserved but ignored; ranged values are clamped;
+ * dispatcher listeners are invoked after a successful conversion.
+ *
+ * Specialize json::serializer<T> with exactly one matching to/from pair:
+ * boolean, signed, unsigned, float, string, any_number, array, or object.
+ * from_* returns optional<T>; nullopt reports an error. Array/object pairs use
+ * a JSON-reflectable container returned by to_array/to_object. Numeric input
+ * is range-checked against the from_* argument type. any_number uses strict
+ * JSON number text, preserving precision. Serializers are format-specific.
+ * A matching custom serializer takes precedence over wrappers and standard
+ * containers; built-in arithmetic and null retain their native JSON behavior.
  */
 template <typename T, reflection::detail::adapters::key_formatter F>
 [[nodiscard]] std::expected<void, std::string>
@@ -80,6 +98,8 @@ template <typename T>
  * @return Success, or a diagnostic for invalid UTF-8 or an unsupported value.
  * @note Array order is unchanged. Sorted maps require temporary storage; this
  * option does not produce canonical JSON. Allocation exceptions propagate.
+ * Converted map keys are sorted after conversion and duplicate output names
+ * are rejected. Array and set iteration order is unchanged.
  */
 template <bool SortKeys = false, typename T, reflection::detail::adapters::key_formatter F>
 [[nodiscard]] std::expected<void, std::string> serialize(const T& value, std::string& output, F&& formatter, const serialization_options& opts = {}) {

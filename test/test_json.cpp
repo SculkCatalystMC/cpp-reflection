@@ -7,10 +7,13 @@
 
 #include "sculk/reflection/json/reflection.hpp"
 #include "tests.hpp"
+#include <deque>
 #include <filesystem>
 #include <functional>
 #include <iostream>
 #include <limits>
+#include <list>
+#include <set>
 
 namespace r = sculk::reflection;
 namespace j = sculk::reflection::json;
@@ -18,6 +21,14 @@ namespace j = sculk::reflection::json;
 enum class JsonColor { red, blue };
 enum class JsonPermission : unsigned { read = 1, write = 2 };
 enum class JsonByte : unsigned char { zero = 0 };
+enum class JsonBool : bool { off = false, on = true };
+template <>
+struct r::enum_traits<JsonBool> : r::enum_defaults {
+    static constexpr auto entries = std::array{
+        std::pair{JsonBool::off, std::string_view{"off"}},
+        std::pair{JsonBool::on,  std::string_view{"on"} }
+    };
+};
 template <>
 struct r::enum_traits<JsonColor> : r::enum_defaults {
     static constexpr auto entries = std::array{
@@ -113,7 +124,209 @@ struct JsonOrderingKeys {
     r::renamed<int, "">   empty{3};
 };
 
+struct JsonKey {
+    std::string text{};
+    auto        operator<=>(const JsonKey&) const = default;
+};
+template <>
+struct j::serializer<JsonKey> {
+    static std::string            to_string(const JsonKey& key) { return key.text == "duplicate" ? "same" : key.text; }
+    static std::optional<JsonKey> from_string(std::string_view text) {
+        if (text == "invalid") return std::nullopt;
+        if (text == "alias") return JsonKey{"same"};
+        return JsonKey{std::string(text)};
+    }
+};
+struct JsonCustomInt {
+    int value{};
+};
+template <>
+struct j::serializer<JsonCustomInt> {
+    static std::int64_t                 to_signed(const JsonCustomInt& value) { return value.value; }
+    static std::optional<JsonCustomInt> from_signed(std::int8_t value) {
+        if (value < 0) return std::nullopt;
+        return JsonCustomInt{value};
+    }
+};
+struct JsonCustomArray {
+    std::vector<int> values{};
+};
+template <>
+struct j::serializer<JsonCustomArray> {
+    static std::vector<int>               to_array(const JsonCustomArray& value) { return value.values; }
+    static std::optional<JsonCustomArray> from_array(const std::vector<int>& value) { return JsonCustomArray{value}; }
+};
+struct JsonCustomNumber {
+    std::string text{};
+};
+template <>
+struct j::serializer<JsonCustomNumber> {
+    static std::string                     to_any_number(const JsonCustomNumber& value) { return value.text; }
+    static std::optional<JsonCustomNumber> from_any_number(std::string_view value) { return JsonCustomNumber{std::string(value)}; }
+};
+struct JsonListener {
+    int  calls{};
+    void call(int) { ++calls; }
+};
+struct JsonWrapped {
+    r::annotated<int, "comment">     annotated{3};
+    r::ranged<int, 0, 10>            ranged{5};
+    r::dispatcher<int, JsonListener> dispatcher{4};
+};
+
+using JsonCustomizedAnnotation = r::annotated<int, "custom annotation">;
+template <>
+struct j::serializer<JsonCustomizedAnnotation> {
+    static std::string                             to_string(const JsonCustomizedAnnotation& value) { return *value == 7 ? "seven" : "other"; }
+    static std::optional<JsonCustomizedAnnotation> from_string(std::string_view value) {
+        if (value != "seven") return std::nullopt;
+        return JsonCustomizedAnnotation{7};
+    }
+};
+using JsonCustomizedRange = r::ranged<int, 0, 11>;
+template <>
+struct j::serializer<JsonCustomizedRange> {
+    static int                                to_signed(const JsonCustomizedRange& value) { return *value + 100; }
+    static std::optional<JsonCustomizedRange> from_signed(int value) {
+        if (value < 100 || value > 111) return std::nullopt;
+        return JsonCustomizedRange{value - 100};
+    }
+};
+struct JsonCustomListener {
+    int  calls{};
+    void call(int) { ++calls; }
+};
+using JsonCustomizedDispatcher = r::dispatcher<int, JsonCustomListener>;
+template <>
+struct j::serializer<JsonCustomizedDispatcher> {
+    static std::string                             to_string(const JsonCustomizedDispatcher& value) { return *value == 7 ? "seven" : "other"; }
+    static std::optional<JsonCustomizedDispatcher> from_string(std::string_view value) {
+        if (value != "seven") return std::nullopt;
+        return JsonCustomizedDispatcher{7};
+    }
+};
+class JsonEmplaceMap {
+    std::map<int, std::string> entries_{};
+
+public:
+    using key_type    = int;
+    using mapped_type = std::string;
+    using value_type  = std::map<int, std::string>::value_type;
+    auto               begin() { return entries_.begin(); }
+    auto               end() { return entries_.end(); }
+    [[nodiscard]] auto begin() const { return entries_.begin(); }
+    [[nodiscard]] auto end() const { return entries_.end(); }
+    void               clear() { entries_.clear(); }
+    auto               emplace(int key, std::string value) { return entries_.emplace(key, std::move(value)); }
+    bool               operator==(const JsonEmplaceMap&) const = default;
+};
+
 int test_json() {
+    JsonEmplaceMap custom_map{};
+    custom_map.emplace(9, "old");
+    if (!j::deserialize(custom_map, R"({"1":"one","2":"two"})")) return 215;
+    auto custom_map_json = j::serialize<true>(custom_map);
+    auto custom_map_roundtrip =
+        custom_map_json ? j::parse<JsonEmplaceMap>(*custom_map_json) : std::expected<JsonEmplaceMap, std::string>{std::unexpected("invalid")};
+    if (!custom_map_json || *custom_map_json != R"({"1":"one","2":"two"})" || !custom_map_roundtrip || *custom_map_roundtrip != custom_map
+        || j::deserialize(custom_map, R"({"1":"one","01":"duplicate"})") || *custom_map_roundtrip != custom_map
+        || j::deserialize(custom_map, R"({"3":false})") || *custom_map_roundtrip != custom_map)
+        return 216;
+    std::map<JsonBool, int> enum_bool_keys{
+        {JsonBool::off, 1},
+        {JsonBool::on,  2}
+    };
+    auto enum_bool_json      = j::serialize(enum_bool_keys);
+    auto enum_bool_roundtrip = enum_bool_json ? j::parse<decltype(enum_bool_keys)>(*enum_bool_json)
+                                              : std::expected<decltype(enum_bool_keys), std::string>{std::unexpected("invalid")};
+    auto enum_bool_numeric   = j::parse<decltype(enum_bool_keys)>(R"({"0":1,"1":2})");
+    if (!enum_bool_roundtrip || *enum_bool_roundtrip != enum_bool_keys || !enum_bool_numeric || *enum_bool_numeric != enum_bool_keys
+        || j::parse<decltype(enum_bool_keys)>(R"({"2":1})") || j::parse<decltype(enum_bool_keys)>(R"({"off":1,"0":2})"))
+        return 214;
+    std::map<int, std::string> integer_keys{
+        {-2, "minus"},
+        {1,  "one"  },
+        {10, "ten"  }
+    };
+    auto integer_json      = j::serialize<true>(integer_keys);
+    auto integer_roundtrip = integer_json ? j::parse<decltype(integer_keys)>(*integer_json)
+                                          : std::expected<decltype(integer_keys), std::string>{std::unexpected("invalid")};
+    if (!integer_json || *integer_json != R"({"-2":"minus","1":"one","10":"ten"})" || !integer_roundtrip || *integer_roundtrip != integer_keys)
+        return 208;
+    auto old_integer_keys = integer_keys;
+    if (j::deserialize(integer_keys, R"({"not-an-int":"x"})") || integer_keys != old_integer_keys
+        || j::parse<decltype(integer_keys)>(R"({"2147483648":"x"})") || j::parse<decltype(integer_keys)>(R"({"1":"x","01":"y"})")
+        || j::parse<decltype(integer_keys)>(R"({"0":"x","-0":"y"})"))
+        return 209;
+    auto boolean_keys = j::parse<std::map<bool, int>>(R"({"true":1,"false":2})");
+    auto boolean_json = boolean_keys ? j::serialize<true>(*boolean_keys) : std::expected<std::string, std::string>{std::unexpected("invalid")};
+    if (!boolean_json || *boolean_json != R"({"false":2,"true":1})" || j::parse<std::map<bool, int>>(R"({"1":1})")) return 210;
+    std::map<double, int> floating_keys{
+        {-1.25, 1},
+        {0.5,   2}
+    };
+    auto floating_json      = j::serialize(floating_keys);
+    auto floating_roundtrip = floating_json ? j::parse<decltype(floating_keys)>(*floating_json)
+                                            : std::expected<decltype(floating_keys), std::string>{std::unexpected("invalid")};
+    if (!floating_roundtrip || *floating_roundtrip != floating_keys || j::parse<decltype(floating_keys)>(R"({"nan":1})")
+        || j::parse<decltype(floating_keys)>(R"({"1e9999":1})") || j::parse<decltype(floating_keys)>(R"({"1":1,"1.0":2})")
+        || j::serialize(
+            std::map<double, int>{
+                {std::numeric_limits<double>::infinity(), 1}
+    }
+        ))
+        return 211;
+    JsonCustomizedAnnotation customized{3};
+    auto                     custom_annotation_json = j::serialize(customized);
+    if (!custom_annotation_json || *custom_annotation_json != R"("other")" || !j::deserialize(customized, R"("seven")") || *customized != 7
+        || j::deserialize(customized, "7"))
+        return 212;
+    JsonCustomizedRange      custom_range{3};
+    auto                     range_json = j::serialize(custom_range);
+    JsonCustomizedDispatcher custom_dispatcher{3};
+    auto                     dispatcher_json = j::serialize(custom_dispatcher);
+    if (!range_json || *range_json != "103" || !j::deserialize(custom_range, "107") || *custom_range != 7 || !dispatcher_json
+        || *dispatcher_json != R"("other")" || !j::deserialize(custom_dispatcher, R"("seven")") || *custom_dispatcher != 7
+        || custom_dispatcher.listener().calls != 0)
+        return 213;
+    JsonWrapped wrapped{};
+    wrapped.annotated.add_comment("user");
+    if (!j::deserialize(wrapped, R"({"annotated":6,"ranged":15,"dispatcher":8})") || *wrapped.annotated != 6 || *wrapped.ranged != 10
+        || *wrapped.dispatcher != 8 || wrapped.dispatcher.listener().calls != 1 || wrapped.annotated.get_comments().size() != 2)
+        return 200;
+    auto wrapped_json = j::serialize(wrapped);
+    if (!wrapped_json || *wrapped_json != R"({"annotated":6,"ranged":10,"dispatcher":8})") return 207;
+    std::list<int> list{7, 8};
+    if (!j::deserialize(list, "[1,2,3]") || list != std::list<int>{1, 2, 3} || j::deserialize(list, "[4,\"bad\"]") || list != std::list<int>{1, 2, 3})
+        return 201;
+    auto deque    = j::parse<std::deque<int>>("[3,4]");
+    auto set      = j::parse<std::set<int>>("[3,1,3]");
+    auto set_json = set ? j::serialize(*set) : std::expected<std::string, std::string>{std::unexpected("invalid")};
+    if (!deque || *deque != std::deque<int>{3, 4} || !set_json || *set_json != "[1,3]") return 202;
+    std::map<JsonColor, int> colors{
+        {JsonColor::red,             2},
+        {static_cast<JsonColor>(77), 3}
+    };
+    auto colors_json = j::serialize<true>(colors);
+    auto colors_back =
+        colors_json ? j::parse<decltype(colors)>(*colors_json) : std::expected<decltype(colors), std::string>{std::unexpected("invalid")};
+    if (!colors_back || *colors_back != colors || j::parse<decltype(colors)>(R"({"rouge":1,"red":2})")) return 203;
+    std::map<JsonKey, int> keys{
+        {{"same"},      1},
+        {{"duplicate"}, 2}
+    };
+    if (j::serialize(keys) || j::parse<decltype(keys)>(R"({"same":1,"alias":2})") || j::parse<decltype(keys)>(R"({"invalid":1})")) return 204;
+    JsonCustomInt custom{5};
+    if (!j::deserialize(custom, "12") || custom.value != 12 || j::deserialize(custom, "128") || j::deserialize(custom, "-1") || custom.value != 12)
+        return 205;
+    auto custom_json   = j::serialize(custom);
+    auto custom_array  = j::parse<JsonCustomArray>("[1,2]");
+    auto array_json    = custom_array ? j::serialize(*custom_array) : std::expected<std::string, std::string>{std::unexpected("invalid")};
+    auto custom_number = j::parse<JsonCustomNumber>("123456789012345678901234567890");
+    auto number_json   = custom_number ? j::serialize(*custom_number) : std::expected<std::string, std::string>{std::unexpected("invalid")};
+    if (!custom_json || *custom_json != "12" || !array_json || *array_json != "[1,2]" || !number_json
+        || *number_json != "123456789012345678901234567890" || j::serialize(JsonCustomNumber{"01"}) || j::parse<JsonCustomNumber>("true"))
+        return 206;
     JsonErrorAggregation errors;
     auto                 error_result = j::deserialize(errors, R"({"first":"bad","items":[1,"bad"],"last":99,"choice":null})");
     if (error_result || error_result.error().find("first") == std::string::npos || error_result.error().find("items") == std::string::npos

@@ -10,6 +10,7 @@
 #include "sculk/reflection/annotated.hpp"
 #include "sculk/reflection/detail/adapters.hpp"
 #include "sculk/reflection/detail/utf8.hpp"
+#include "sculk/reflection/detail/yaml_toml_adapters.hpp"
 #include "sculk/reflection/dispatcher.hpp"
 #include "sculk/reflection/ranged.hpp"
 #include "sculk/reflection/toml/options.hpp"
@@ -29,9 +30,25 @@
 #include <utility>
 #include <vector>
 
+namespace sculk::reflection::toml {
+
+/// Specialize with matching to_/from_ functions for boolean, signed, unsigned,
+/// float, string, object, array, any_number or value. The from_ function returns
+/// optional<T>; object, array and value use supported C++ representation types.
+/// If several categories are provided, the first in the order above is used.
+/// Custom conversion precedes wrappers; native scalar and date types keep their normal conversion.
+/// String functions also customize table keys. Key collisions are errors.
+/// any_number uses JSON-style decimal syntax and TOML int64/double values;
+/// original spelling and precision beyond those types cannot be preserved.
+template <typename T>
+struct serializer {};
+
+} // namespace sculk::reflection::toml
+
 namespace sculk::reflection::toml::detail {
 
 namespace traits    = reflection::detail::adapters;
+namespace extended  = reflection::detail::yaml_toml_adapters;
 namespace aggregate = reflection::detail::aggregate::detail;
 using node          = ::toml::value;
 using reflection::detail::valid_utf8;
@@ -78,9 +95,16 @@ template <typename T, concepts::is_dispatcher_listener<T> L, bool CallInit>
 struct dispatcher_traits<dispatcher<T, L, CallInit>> : std::true_type {};
 
 template <typename T>
+inline constexpr bool has_custom =
+    !std::is_arithmetic_v<T> && !std::same_as<T, std::string> && !std::same_as<T, std::nullptr_t> && !std::same_as<T, std::monostate>
+    && !std::same_as<T, ::toml::local_date> && !std::same_as<T, ::toml::local_time> && !std::same_as<T, ::toml::local_datetime>
+    && !std::same_as<T, ::toml::offset_datetime> && !std::same_as<extended::representation_t<serializer, T>, void>;
+
+template <typename T>
 consteval bool accepts_absent() {
     using V = std::remove_cvref_t<T>;
-    if constexpr (traits::renamed_traits<V>::value || annotated_traits<V>::value || dispatcher_traits<V>::value)
+    if constexpr (has_custom<V>) return false;
+    else if constexpr (traits::renamed_traits<V>::value || annotated_traits<V>::value || dispatcher_traits<V>::value)
         return accepts_absent<decltype(std::declval<V&>().storage())>();
     else return traits::optional_traits<V>::value || traits::variant_traits<V>::has_monostate;
 }

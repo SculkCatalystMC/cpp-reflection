@@ -112,8 +112,9 @@ int main() {
 显式传入 `json::load_options` 或 `yaml::load_options` 可使用与 JSONC 类似的创建和回写
 策略；默认 `always_rewrite` 可能替换无效输入。不传该选项的简单加载接口只读文件。
 
-该适配层支持基础类型、字符串、枚举、聚合类型、`renamed`、`vector`、`array`、`optional`、
-`variant`、字符串键映射、tuple 和 pair。目前不支持 `annotated`、`ranged` 或 `dispatcher`。
+该适配层支持基础类型、聚合类型、包装类型、optional、variant、tuple、pair 及符合接口要求的
+序列和关联容器。映射键可以双向转换为字符串。可特化 `json::serializer<T>` 指定自定义类型
+的表示，其 `to_string` 和 `from_string` 也可用于映射键。JSON 不保留注释。
 
 ## JSON with Comments
 
@@ -157,7 +158,8 @@ int main() {
 包含 `<sculk/reflection/yaml/reflection.hpp>`，使用 `yaml::parse<T>`、
 `yaml::deserialize`、`yaml::serialize`、`yaml::load_file` 或 `yaml::save_file`。
 适配层支持聚合类型、`renamed`、`annotated`、`ranged`、`dispatcher`、枚举、基础类型、
-字符串、optional、variant、vector、array、tuple、pair 和字符串键映射。
+字符串、optional、variant、tuple、pair 及符合接口要求的序列和关联容器；映射键支持双向
+转换为字符串的类型。可特化 `yaml::serializer<T>` 进行自定义转换。
 
 ```cpp
 #include <sculk/reflection/yaml/reflection.hpp>
@@ -204,10 +206,11 @@ YAML 输入解析别名和合并键，支持与目标类型兼容的标准标量
 
 启用 `REFLECTION_ENABLE_TOML`、链接 `reflection::toml`，并包含
 `<sculk/reflection/toml/reflection.hpp>`。`parse`、`deserialize`、`serialize`、
-`load_file` 和 `save_file` 支持以聚合类型或字符串键映射作为文档根节点；嵌套支持聚合类型、
+`load_file` 和 `save_file` 支持以聚合类型或符合要求的映射作为文档根节点；嵌套支持聚合类型、
 数组、映射、tuple、pair、枚举、`optional`、`variant` 以及 `renamed`、`annotated`、
 `ranged`、`dispatcher`。日期时间使用 toml11 的 `toml::local_date`、
 `toml::local_time`、`toml::local_datetime` 和 `toml::offset_datetime`。
+支持符合接口要求的序列和关联容器，可特化 `toml::serializer<T>` 进行自定义转换。
 
 ```cpp
 #include <sculk/reflection/toml/reflection.hpp>
@@ -258,6 +261,8 @@ TOML 没有 null：缺失的 optional 重置，包含 `std::monostate` 的缺失
 `deserialize`、`serialize`、`load_file` 和 `save_file`；链接 `reflection::reflection`，
 无需外部依赖。根对象为平坦聚合类型，字段支持字符串、布尔、有限数值、枚举、optional、
 variant 及 `renamed`、`annotated`、`ranged`、`dispatcher`；不支持容器或嵌套对象。
+可特化 `properties::serializer<T>`，通过 `to_string` 和 `from_string` 将自定义字段
+双向转换为单个属性值。
 
 ```cpp
 #include <sculk/reflection/properties/reflection.hpp>

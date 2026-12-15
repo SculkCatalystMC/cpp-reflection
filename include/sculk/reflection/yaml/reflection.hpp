@@ -34,6 +34,8 @@ namespace sculk::reflection::yaml {
  * represent cyclic aliases; use yaml::document for graphs and yaml::tagged<T>
  * for custom tags. Optionals, sequences and tuples must be copy-constructible
  * and move-assignable; variant alternatives must be default-constructible.
+ * Maps and mutable sequences support non-string keys and custom containers;
+ * specialize yaml::serializer<T> for bidirectional value and key conversion.
  * Allocation and listener exceptions propagate.
  */
 template <typename T, reflection::detail::adapters::key_formatter F>

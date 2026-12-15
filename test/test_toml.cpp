@@ -8,7 +8,10 @@
 #include "sculk/reflection/toml/reflection.hpp"
 #include "tests.hpp"
 
+#include <deque>
 #include <iostream>
+#include <list>
+#include <set>
 
 namespace t = sculk::reflection::toml;
 namespace r = sculk::reflection;
@@ -76,7 +79,210 @@ struct TomlIntegers {
     TomlBoolEnum flag{TomlBoolEnum::on};
 };
 
+struct TomlCustom {
+    int number{};
+};
+template <>
+struct sculk::reflection::toml::serializer<TomlCustom> {
+    static std::string               to_string(const TomlCustom& value) { return std::to_string(value.number); }
+    static std::optional<TomlCustom> from_string(std::string_view text) {
+        auto number = r::string_utils::str_to_num<int>(text);
+        if (!number) return std::nullopt;
+        return TomlCustom{*number};
+    }
+};
+struct TomlCustomArray {
+    int number{};
+};
+struct TomlNumber {
+    std::string text;
+};
+struct TomlPreference {
+    bool flag{};
+};
+template <>
+struct sculk::reflection::toml::serializer<TomlPreference> {
+    static bool                          to_boolean(const TomlPreference& value) { return value.flag; }
+    static std::optional<TomlPreference> from_boolean(bool value) { return TomlPreference{value}; }
+    static std::string                   to_string(const TomlPreference&) { return "other"; }
+    static std::optional<TomlPreference> from_string(std::string_view) { return TomlPreference{false}; }
+};
+template <>
+struct sculk::reflection::toml::serializer<TomlNumber> {
+    static std::string               to_any_number(const TomlNumber& value) { return value.text; }
+    static std::optional<TomlNumber> from_any_number(std::string_view text) { return TomlNumber{std::string(text)}; }
+};
+struct TomlKey {
+    int  number{};
+    auto operator<=>(const TomlKey&) const = default;
+};
+template <>
+struct sculk::reflection::toml::serializer<TomlKey> {
+    static std::string            to_string(const TomlKey& value) { return value.number < 0 ? "duplicate" : std::to_string(value.number); }
+    static std::optional<TomlKey> from_string(std::string_view text) {
+        auto number = r::string_utils::str_to_num<int>(text);
+        if (!number) return std::nullopt;
+        return TomlKey{*number};
+    }
+};
+template <>
+struct sculk::reflection::toml::serializer<TomlCustomArray> {
+    static std::vector<int>               to_array(const TomlCustomArray& value) { return {value.number}; }
+    static std::optional<TomlCustomArray> from_array(const std::vector<int>& value) {
+        if (value.size() != 1) return std::nullopt;
+        return TomlCustomArray{value.front()};
+    }
+};
+struct TomlNarrowSigned {
+    int value{};
+};
+struct TomlNarrowUnsigned {
+    unsigned value{};
+};
+struct TomlNarrowFloat {
+    float value{};
+};
+template <>
+struct sculk::reflection::toml::serializer<TomlNarrowSigned> {
+    static std::int64_t                    to_signed(const TomlNarrowSigned& v) { return v.value; }
+    static std::optional<TomlNarrowSigned> from_signed(std::int8_t v) { return TomlNarrowSigned{v}; }
+};
+template <>
+struct sculk::reflection::toml::serializer<TomlNarrowUnsigned> {
+    static std::uint64_t                     to_unsigned(const TomlNarrowUnsigned& v) { return v.value; }
+    static std::optional<TomlNarrowUnsigned> from_unsigned(std::uint8_t v) { return TomlNarrowUnsigned{v}; }
+};
+template <>
+struct sculk::reflection::toml::serializer<TomlNarrowFloat> {
+    static long double                    to_float(const TomlNarrowFloat& v) { return v.value; }
+    static std::optional<TomlNarrowFloat> from_float(float v) { return TomlNarrowFloat{v}; }
+};
+struct TomlNarrowValues {
+    TomlNarrowSigned   signed_value{7};
+    TomlNarrowUnsigned unsigned_value{8};
+    TomlNarrowFloat    float_value{9};
+    int                last{10};
+};
+using TomlWrapped = r::renamed<int, "custom-wrapper">;
+template <>
+struct sculk::reflection::toml::serializer<TomlWrapped> {
+    static std::string                to_string(const TomlWrapped&) { return "special"; }
+    static std::optional<TomlWrapped> from_string(std::string_view text) {
+        if (text != "special") return std::nullopt;
+        return TomlWrapped{73};
+    }
+};
+struct TomlWrappedValue {
+    TomlWrapped wrapped{1};
+};
+using TomlCustomAnnotated = r::annotated<int, "toml wrapper comment">;
+template <>
+struct sculk::reflection::toml::serializer<TomlCustomAnnotated> {
+    static std::string                        to_string(const TomlCustomAnnotated&) { return "annotated-special"; }
+    static std::optional<TomlCustomAnnotated> from_string(std::string_view text) {
+        if (text != "annotated-special") return std::nullopt;
+        return TomlCustomAnnotated{73};
+    }
+};
+struct TomlCustomAnnotatedValue {
+    TomlCustomAnnotated value{1};
+};
+struct TomlExtended {
+    std::list<int>                 sequence{1, 2};
+    std::set<int>                  unique{3, 4};
+    std::map<int, std::deque<int>> mapping{
+        {1, {5, 6}}
+    };
+    r::annotated<TomlCustom, "custom comment"> custom{TomlCustom{7}};
+    TomlCustomArray                            array{8};
+    int                                        last{9};
+};
+
 int test_toml() {
+    TomlExtended extended{};
+    auto         extended_output = t::serialize(extended);
+    auto         extended_read   = extended_output ? t::parse<TomlExtended>(*extended_output)
+                                                   : std::expected<TomlExtended, std::string>(std::unexpected(extended_output.error()));
+    if (!extended_read || extended_read->sequence != extended.sequence || extended_read->unique != extended.unique
+        || extended_read->mapping != extended.mapping || extended_read->custom.storage().number != 7
+        || extended_read->custom.get_comments() != std::vector<std::string>{"custom comment"} || extended_read->array.number != 8)
+        return 201;
+    auto extended_error = t::deserialize(extended, "sequence = [1, \"bad\"]\ncustom = \"bad\"\nlast = 12\n[mapping]\nbad = [3]\n");
+    if (extended_error || extended.sequence != std::list<int>{1, 2} || extended.mapping != std::map<int, std::deque<int>>{{1, {5, 6}}}
+        || extended.custom.storage().number != 7 || extended.custom.get_comments() != std::vector<std::string>{"custom comment"} || extended.last != 12)
+        return 202;
+    if (t::parse<std::map<int, int>>("\"1\" = 1\n\"01\" = 2\n")) return 203;
+    std::map<TomlKey, int> keys{
+        {TomlKey{1}, 2}
+    };
+    auto keys_output = t::serialize(keys);
+    auto keys_read   = keys_output ? t::parse<std::map<TomlKey, int>>(*keys_output)
+                                   : std::expected<std::map<TomlKey, int>, std::string>(std::unexpected(keys_output.error()));
+    if (!keys_read || *keys_read != keys
+        || t::serialize(
+            std::map<TomlKey, int>{
+                {TomlKey{-1}, 1},
+                {TomlKey{-2}, 2}
+    }
+        ))
+        return 204;
+    std::map<bool, int> bool_keys{
+        {false, 1},
+        {true,  2}
+    };
+    auto bool_output = t::serialize(bool_keys);
+    auto bool_read   = bool_output ? t::parse<std::map<bool, int>>(*bool_output)
+                                   : std::expected<std::map<bool, int>, std::string>(std::unexpected(bool_output.error()));
+    if (!bool_read || *bool_read != bool_keys || t::parse<std::map<bool, int>>("yes = 1\n")) return 205;
+    auto number_output = t::serialize(
+        std::map<std::string, TomlNumber>{
+            {"n", {"123"}}
+    }
+    );
+    auto number_read = number_output ? t::parse<std::map<std::string, TomlNumber>>(*number_output)
+                                     : std::expected<std::map<std::string, TomlNumber>, std::string>(std::unexpected(number_output.error()));
+    if (!number_read || number_read->at("n").text != "123"
+        || t::serialize(
+            std::map<std::string, TomlNumber>{
+                {"n", {"9223372036854775808"}}
+    }
+        )
+        || t::serialize(std::map<std::string, TomlNumber>{{"n", {"1x"}}}))
+        return 206;
+    auto preference_output = t::serialize(
+        std::map<std::string, TomlPreference>{
+            {"p", {true}}
+    }
+    );
+    auto preference_read = preference_output
+                             ? t::parse<std::map<std::string, TomlPreference>>(*preference_output)
+                             : std::expected<std::map<std::string, TomlPreference>, std::string>(std::unexpected(preference_output.error()));
+    if (!preference_read || !preference_read->at("p").flag) return 207;
+    TomlNarrowValues narrow{};
+    auto             narrow_error = t::deserialize(narrow, "signed_value = 128\nunsigned_value = 256\nfloat_value = 1.0e40\nlast = 11\n");
+    if (narrow_error || narrow.signed_value.value != 7 || narrow.unsigned_value.value != 8 || narrow.float_value.value != 9 || narrow.last != 11)
+        return 208;
+    if (t::deserialize(narrow, "signed_value = -129\n") || narrow.signed_value.value != 7) return 209;
+    if (t::deserialize(narrow, "float_value = 1.0e-50\n") || narrow.float_value.value != 9) return 213;
+    if (!t::deserialize(narrow, "signed_value = -128\nunsigned_value = 255\nfloat_value = 1.5\n") || narrow.signed_value.value != -128
+        || narrow.unsigned_value.value != 255 || narrow.float_value.value != 1.5F)
+        return 210;
+    auto repeated_set = t::parse<std::map<std::string, std::set<int>>>("numbers = [1, 1, 2]\n");
+    if (!repeated_set || repeated_set->at("numbers") != std::set<int>{1, 2}) return 211;
+    auto wrapped_output = t::serialize(TomlWrappedValue{});
+    auto wrapped_read   = wrapped_output ? t::parse<TomlWrappedValue>(*wrapped_output)
+                                         : std::expected<TomlWrappedValue, std::string>(std::unexpected(wrapped_output.error()));
+    if (!wrapped_output || wrapped_output->find("special") == std::string::npos || !wrapped_read || *wrapped_read->wrapped != 73) return 212;
+    auto custom_wrapper_variant = t::parse<std::map<std::string, std::variant<int, TomlWrapped>>>("value = \"special\"\n");
+    if (!custom_wrapper_variant || custom_wrapper_variant->at("value").index() != 1 || *std::get<1>(custom_wrapper_variant->at("value")) != 73)
+        return 214;
+    auto annotated_output = t::serialize(TomlCustomAnnotatedValue{});
+    auto annotated_custom = annotated_output ? t::parse<TomlCustomAnnotatedValue>(*annotated_output)
+                                             : std::expected<TomlCustomAnnotatedValue, std::string>(std::unexpected(annotated_output.error()));
+    if (!annotated_custom || *annotated_custom->value != 73
+        || annotated_custom->value.get_comments() != std::vector<std::string>{"toml wrapper comment"})
+        return 215;
+
     TomlConfig                 value;
     constexpr std::string_view input  = "# current\ncount = 12\n\"display-name\" = \"hello\"\nchoice = 2.5\n"
                                         "numbers = [1, 2]\nmode = \"safe\"\nlast = 11\n[nested]\nfirst = 6\nsecond = 8\n";

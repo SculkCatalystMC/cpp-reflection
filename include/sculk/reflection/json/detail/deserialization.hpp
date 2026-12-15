@@ -9,6 +9,7 @@
 
 #include "sculk/reflection/detail/adapters.hpp"
 #include "sculk/reflection/detail/enum.hpp"
+#include "sculk/reflection/json/detail/serializer.hpp"
 #include "sculk/reflection/json/options.hpp"
 
 #include <simdjson.h>
@@ -68,7 +69,7 @@ inline bool valid_number_token(std::string_view token) {
 }
 
 inline std::expected<void, std::string> validate_ignored(simdjson::ondemand::value& input) {
-    simdjson::ondemand::json_type type;
+    simdjson::ondemand::json_type type{};
     if (auto error = input.type().get(type)) return json_error(error);
     switch (type) {
     case simdjson::ondemand::json_type::object: {
@@ -123,13 +124,16 @@ std::expected<void, std::string> read_value(T& target, Input& input, const deser
 template <typename T>
 consteval bool accepts_absent() {
     using V = std::remove_cvref_t<T>;
-    if constexpr (renamed_traits<V>::value) return accepts_absent<typename V::value_type>();
+    if constexpr (custom_count<V> != 0) return false;
+    else if constexpr (renamed_traits<V>::value || annotated_traits<V>::value) return accepts_absent<typename V::value_type>();
+    else if constexpr (dispatcher_traits<V>::value) return accepts_absent<typename V::storage_type>();
     else return optional_traits<V>::value || variant_traits<V>::has_monostate;
 }
 template <typename T>
 void reset_absent(T& target) {
     using V = std::remove_cvref_t<T>;
-    if constexpr (renamed_traits<V>::value) reset_absent(target.storage());
+    if constexpr (custom_count<V> != 0) return;
+    else if constexpr (renamed_traits<V>::value || annotated_traits<V>::value || dispatcher_traits<V>::value) reset_absent(target.storage());
     else if constexpr (optional_traits<V>::value) target.reset();
     else if constexpr (variant_traits<V>::has_monostate) reflection::detail::adapters::set_monostate(target);
 }
@@ -194,9 +198,21 @@ std::expected<void, std::string> read_integer(T& target, Input& input) {
 template <typename T, typename Input, typename F>
 std::expected<void, std::string> read_value(T& target, Input& input, const deserialization_options& opts, F& formatter) {
     using V = std::remove_cvref_t<T>;
-    if constexpr (renamed_traits<V>::value) {
+    static_assert(
+        std::is_arithmetic_v<V> || std::same_as<V, std::nullptr_t> || std::same_as<V, std::monostate> || custom_count<V> <= 1,
+        "JSON serializer must define exactly one conversion pair"
+    );
+    if constexpr ((renamed_traits<V>::value || annotated_traits<V>::value) && custom_count<V> == 0) {
         return read_value(target.storage(), input, opts, formatter);
-    } else if constexpr (optional_traits<V>::value) {
+    } else if constexpr (ranged_traits<V>::value && custom_count<V> == 0) {
+        if (auto result = read_value(target.storage(), input, opts, formatter); !result) return result;
+        target.fix_range();
+        return {};
+    } else if constexpr (dispatcher_traits<V>::value && custom_count<V> == 0) {
+        if (auto result = read_value(target.storage(), input, opts, formatter); !result) return result;
+        target.call();
+        return {};
+    } else if constexpr (optional_traits<V>::value && custom_count<V> == 0) {
         bool is_null{};
         if (auto error = input.is_null().get(is_null)) return json_error(error);
         if (is_null) {
@@ -208,8 +224,8 @@ std::expected<void, std::string> read_value(T& target, Input& input, const deser
         if (auto result = read_value(*candidate, input, opts, formatter); !result) return result;
         target = std::move(candidate);
         return {};
-    } else if constexpr (variant_traits<V>::value) {
-        simdjson::ondemand::json_type type;
+    } else if constexpr (variant_traits<V>::value && custom_count<V> == 0) {
+        simdjson::ondemand::json_type type{};
         if (auto error = input.type().get(type)) return json_error(error);
         std::string_view raw;
         if (auto error = input.raw_json().get(raw)) return json_error(error);
@@ -261,7 +277,7 @@ std::expected<void, std::string> read_value(T& target, Input& input, const deser
         if (!std::isfinite(number) || !std::isfinite(candidate)) return std::unexpected("number is outside the target type's range");
         target = candidate;
         return {};
-    } else if constexpr (std::same_as<V, std::string>) {
+    } else if constexpr (std::same_as<V, std::string> && custom_count<V> == 0) {
         std::string_view text;
         if (auto error = input.get_string().get(text)) return json_error(error);
         target.assign(text);
@@ -273,8 +289,60 @@ std::expected<void, std::string> read_value(T& target, Input& input, const deser
         if constexpr (std::same_as<V, std::nullptr_t>) target = nullptr;
         else target = {};
         return {};
+    } else if constexpr (
+        custom_boolean<V> || custom_signed<V> || custom_unsigned<V> || custom_float<V> || custom_string<V> || custom_array<V> || custom_object<V>
+    ) {
+        auto assign = [&](std::optional<V> result) -> std::expected<void, std::string> {
+            if (!result) return std::unexpected("custom deserializer rejected value");
+            target = std::move(*result);
+            return {};
+        };
+        if constexpr (custom_boolean<V>) {
+            bool value{};
+            if (auto status = read_value(value, input, opts, formatter); !status) return status;
+            return assign(serializer<V>::from_boolean(value));
+        } else if constexpr (custom_signed<V>) {
+            using N = serializer_argument_t<decltype(&serializer<V>::from_signed)>;
+            N value{};
+            if (auto status = read_value(value, input, opts, formatter); !status) return status;
+            return assign(serializer<V>::from_signed(value));
+        } else if constexpr (custom_unsigned<V>) {
+            using N = serializer_argument_t<decltype(&serializer<V>::from_unsigned)>;
+            N value{};
+            if (auto status = read_value(value, input, opts, formatter); !status) return status;
+            return assign(serializer<V>::from_unsigned(value));
+        } else if constexpr (custom_float<V>) {
+            using N = serializer_argument_t<decltype(&serializer<V>::from_float)>;
+            N value{};
+            if (auto status = read_value(value, input, opts, formatter); !status) return status;
+            return assign(serializer<V>::from_float(value));
+        } else if constexpr (custom_string<V>) {
+            std::string value{};
+            if (auto status = read_value(value, input, opts, formatter); !status) return status;
+            return assign(serializer<V>::from_string(value));
+        } else if constexpr (custom_array<V>) {
+            std::remove_cvref_t<decltype(serializer<V>::to_array(target))> value{};
+            if (auto status = read_value(value, input, opts, formatter); !status) return status;
+            return assign(serializer<V>::from_array(value));
+        } else {
+            std::remove_cvref_t<decltype(serializer<V>::to_object(target))> value{};
+            if (auto status = read_value(value, input, opts, formatter); !status) return status;
+            return assign(serializer<V>::from_object(value));
+        }
+    } else if constexpr (custom_number<V>) {
+        simdjson::ondemand::json_type type{};
+        if (auto error = input.type().get(type)) return json_error(error);
+        if (type != simdjson::ondemand::json_type::number) return std::unexpected("expected JSON number");
+        std::string_view text{};
+        if (auto error = input.raw_json().get(text)) return json_error(error);
+        if (!valid_number_token(text)) return std::unexpected("invalid JSON number");
+        while (!text.empty() && (text.back() == ' ' || text.back() == '\t' || text.back() == '\r' || text.back() == '\n')) text.remove_suffix(1);
+        std::optional<V> result = serializer<V>::from_any_number(text);
+        if (!result) return std::unexpected("custom deserializer rejected value");
+        target = std::move(*result);
+        return {};
     } else if constexpr (std::is_enum_v<V>) {
-        simdjson::ondemand::json_type type;
+        simdjson::ondemand::json_type type{};
         if (auto error = input.type().get(type)) return json_error(error);
         if (type == simdjson::ondemand::json_type::string) {
             std::string_view text;
@@ -331,12 +399,41 @@ std::expected<void, std::string> read_value(T& target, Input& input, const deser
         }
         target = std::move(candidate);
         return {};
-    } else if constexpr (map_traits<V>::value) {
+    } else if constexpr (mutable_sequence<V>) {
+        simdjson::ondemand::array array;
+        if (auto error = input.get_array().get(array)) return json_error(error);
+        V candidate = target;
+        candidate.clear();
+        for (auto item_result : array) {
+            simdjson::ondemand::value item;
+            if (auto error = std::move(item_result).get(item)) return json_error(error);
+            typename V::value_type value{};
+            if (auto status = read_value(value, item, opts, formatter); !status) return status;
+            if constexpr (requires { candidate.push_back(std::move(value)); }) candidate.push_back(std::move(value));
+            else candidate.insert(std::move(value));
+        }
+        target = std::move(candidate);
+        return {};
+    } else if constexpr (map_traits<V>::value || associative<V>) {
         simdjson::ondemand::object object;
         if (auto error = input.get_object().get(object)) return json_error(error);
         V result = [&] {
-            if constexpr (requires { target.key_comp(); }) return V(target.key_comp(), target.get_allocator());
-            else return V(0, target.hash_function(), target.key_eq(), target.get_allocator());
+            if constexpr (requires {
+                              target.key_comp();
+                              target.get_allocator();
+                          })
+                return V(target.key_comp(), target.get_allocator());
+            else if constexpr (requires {
+                                   target.hash_function();
+                                   target.key_eq();
+                                   target.get_allocator();
+                               })
+                return V(0, target.hash_function(), target.key_eq(), target.get_allocator());
+            else {
+                V empty = target;
+                empty.clear();
+                return empty;
+            }
         }();
         std::unordered_set<std::string> names;
         for (auto field_result : object) {
@@ -348,11 +445,27 @@ std::expected<void, std::string> read_value(T& target, Input& input, const deser
             bool is_null{};
             if (auto error = field.value().is_null().get(is_null)) return json_error(error);
             if (is_null && !variant_traits<typename V::mapped_type>::has_monostate) continue;
-            auto [position, inserted] = result.try_emplace(std::string(key));
-            if (!inserted) return std::unexpected("duplicate map key");
-            if (auto status = read_value(position->second, field.value(), opts, formatter); !status) return status;
+            if constexpr (map_traits<V>::value) {
+                auto [position, inserted] = result.try_emplace(std::string(key));
+                if (!inserted) return std::unexpected("duplicate map key");
+                if (auto status = read_value(position->second, field.value(), opts, formatter); !status) return status;
+            } else {
+                auto converted = string_to_key<typename V::key_type>(key, opts.enum_cast_case_sensitive);
+                if (!converted) return std::unexpected("invalid map key: " + std::string(key));
+                auto [position, inserted] = [&] {
+                    if constexpr (requires { result.try_emplace(std::move(*converted)); }) return result.try_emplace(std::move(*converted));
+                    else return result.emplace(std::move(*converted), typename V::mapped_type{});
+                }();
+                if (!inserted) return std::unexpected("duplicate map key");
+                if (auto status = read_value(position->second, field.value(), opts, formatter); !status) return status;
+            }
         }
         target = std::move(result);
+        return {};
+    } else if constexpr (string_convertible<V>) {
+        std::string value{};
+        if (auto status = read_value(value, input, opts, formatter); !status) return status;
+        target = std::move(value);
         return {};
     } else if constexpr (std::is_aggregate_v<V> && std::is_class_v<V>) {
         simdjson::ondemand::object object;
