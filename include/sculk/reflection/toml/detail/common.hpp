@@ -126,6 +126,7 @@ inline bool same_tree(const node& left, const node& right) {
         const auto& b = right.as_array(std::nothrow);
         if (a.size() != b.size()) return false;
         for (std::size_t i = 0; i < a.size(); ++i)
+            // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access) -- sizes match and i is bounded.
             if (!same_tree(a[i], b[i])) return false;
         return true;
     }
@@ -146,6 +147,8 @@ inline std::map<std::string, std::size_t> comment_counts(std::string_view input,
     std::map<std::string, std::size_t> result;
     char                               quote     = 0;
     bool                               multiline = false;
+    // The loop bounds and explicit lookahead checks protect every subscript.
+    // NOLINTBEGIN(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
     for (std::size_t i = 0; i < input.size(); ++i) {
         const char ch = input[i];
         if (quote) {
@@ -176,6 +179,7 @@ inline std::map<std::string, std::size_t> comment_counts(std::string_view input,
             i = end == input.size() ? end - 1 : end;
         }
     }
+    // NOLINTEND(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
     return result;
 }
 
@@ -193,7 +197,9 @@ inline bool same_comments(const node& expected, const node& actual) {
     if (expected.is_array()) {
         const auto& left  = expected.as_array(std::nothrow);
         const auto& right = actual.as_array(std::nothrow);
+        // emit verifies equal tree structure before comparing comments.
         for (std::size_t i = 0; i < left.size(); ++i)
+            // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
             if (!same_comments(left[i], right[i])) return false;
     } else if (expected.is_table()) {
         const auto& right = actual.as_table(std::nothrow);

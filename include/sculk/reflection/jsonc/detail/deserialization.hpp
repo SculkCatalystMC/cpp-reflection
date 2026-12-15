@@ -53,6 +53,8 @@ std::expected<void, std::string> apply_key_comments(T& t, const basic_jsonc<O, t
             if (!c) { return std::unexpected(c.error().message()); }
             comments.insert(comments.end(), c->get().begin(), c->get().end());
         }
+        // JSONC access returns an expected and is checked below.
+        // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
         auto value = j[key];
         if (!value) { return std::unexpected(value.error().message()); }
         const auto& before_value = value->get().before_comments();
@@ -96,6 +98,8 @@ std::expected<void, std::string> deserialize_value(T& t, const basic_jsonc<O, A>
         auto items = j.items();
         if (!items) { return std::unexpected(items.error().message()); }
         V result{};
+        // Subscript inserts an object member rather than indexing a sequence.
+        // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
         for (const auto& [key, value] : *items) { result[key] = typename V::jsonc_type(value); }
         t = std::move(result);
         return {};
@@ -251,6 +255,8 @@ std::expected<void, std::string> deserialize_value(T& t, const basic_jsonc<O, A>
                 (
                     [&] {
                         if (!status) { return; }
+                        // JSONC access returns an expected and is checked below.
+                        // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
                         auto entry = j[index];
                         if (!entry) {
                             status = std::unexpected(entry.error().message());
@@ -326,6 +332,8 @@ std::expected<void, std::string> deserialize_value(T& t, const basic_jsonc<O, A>
                 }
                 return;
             }
+            // JSONC access returns an expected and is checked below.
+            // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
             auto entry = j[name];
             if (!entry) {
                 reflection::detail::adapters::append_error(status, entry.error().message());

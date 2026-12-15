@@ -170,9 +170,9 @@ consteval std::string_view field_name() {
 template <typename T, std::size_t... I>
 consteval bool unique_field_names(std::index_sequence<I...>) {
     constexpr std::array<std::string_view, sizeof...(I)> names{field_name<T, I>()...};
-    for (std::size_t i = 0; i < names.size(); ++i)
-        for (std::size_t j = 0; j < i; ++j)
-            if (names[i] == names[j]) return false;
+    for (auto current = names.begin(); current != names.end(); ++current)
+        for (auto previous = names.begin(); previous != current; ++previous)
+            if (*current == *previous) return false;
     return true;
 }
 

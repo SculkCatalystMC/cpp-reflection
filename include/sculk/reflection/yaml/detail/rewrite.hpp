@@ -64,6 +64,7 @@ inline std::expected<void, std::string> copy_comments(fy_node* source, fy_node* 
         if (text && last && fy_node_is_alias(fy_node_pair_value(last))) {
             if (const char* key_comment = node_comment(fy_node_pair_key(last), fycp_top)) {
                 std::string_view top(key_comment), bottom(text);
+                // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access) -- the size comparison bounds the index.
                 if (top == bottom || (top.size() > bottom.size() && top.ends_with(bottom) && top[top.size() - bottom.size() - 1] == '\n')) continue;
             }
         }
@@ -149,6 +150,8 @@ inline std::expected<void, std::string> merge_comments(fy_node* source, fy_node*
         while (auto* item = fy_node_sequence_iterate(target, &iter)) new_items.push_back(item);
         std::vector<bool> used(new_items.size());
         std::vector<bool> matched(old_items.size());
+        // The tracking vectors mirror the item vectors and each loop bounds its indices.
+        // NOLINTBEGIN(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
         for (std::size_t i = 0; i < old_items.size(); ++i) {
             for (std::size_t j = 0; j < new_items.size(); ++j) {
                 if (used[j] || !same_tree(old_items[i], new_items[j])) continue;
@@ -162,6 +165,7 @@ inline std::expected<void, std::string> merge_comments(fy_node* source, fy_node*
             if (!matched[i] && !used[i] && fy_node_get_type(old_items[i]) == FYNT_MAPPING && fy_node_get_type(new_items[i]) == FYNT_MAPPING) {
                 if (auto result = merge_comments(old_items[i], new_items[i]); !result) return result;
             }
+            // NOLINTEND(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
         }
     }
     return {};
@@ -178,6 +182,8 @@ rewrite_tree(fy_document* original, fy_document* target, const fy_parse_cfg& con
     if (!emitted) return std::unexpected("cannot emit rewritten YAML");
     std::string output(emitted.get());
     std::size_t suffix = input.size();
+    // suffix and end remain within input and are checked before decrementing.
+    // NOLINTBEGIN(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
     while (suffix) {
         std::size_t end = suffix;
         if (end && input[end - 1] == '\n') --end;
@@ -188,6 +194,7 @@ rewrite_tree(fy_document* original, fy_document* target, const fy_parse_cfg& con
         if (!line.empty() && line.front() != '#') break;
         suffix = start;
     }
+    // NOLINTEND(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
     if (suffix < input.size() && !output.ends_with(input.substr(suffix))) output.append(input.substr(suffix));
     document_ptr check(fy_document_build_from_string(&config, output.data(), output.size()), fy_document_destroy);
     if (!check || !same_tree(fy_document_root(target), fy_document_root(check.get()))
@@ -241,6 +248,8 @@ inline std::expected<void, std::string> collect_edits(fy_node* old_node, fy_node
             }
             auto*       end_token = fy_node_get_end_token(old_node);
             const auto* mark      = end_token ? fy_token_start_mark(end_token) : nullptr;
+            // The mark and previous position are checked before indexing.
+            // NOLINTBEGIN(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
             if (!mark || mark->input_pos >= input.size() || input[mark->input_pos] != ']')
                 return std::unexpected("cannot safely locate YAML sequence end");
             std::size_t previous = mark->input_pos;
@@ -248,6 +257,7 @@ inline std::expected<void, std::string> collect_edits(fy_node* old_node, fy_node
                    && (input[previous - 1] == ' ' || input[previous - 1] == '\t' || input[previous - 1] == '\r' || input[previous - 1] == '\n'))
                 --previous;
             if (previous && input[previous - 1] == ',') return std::unexpected("cannot safely append after a YAML trailing comma");
+            // NOLINTEND(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
             std::string addition;
             bool        needs_comma = old_count != 0;
             while (auto* new_item = fy_node_sequence_iterate(new_node, &new_iter)) {

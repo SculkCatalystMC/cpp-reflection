@@ -154,7 +154,7 @@ int test_json() {
         return 109;
     auto array_variant = j::parse<std::vector<Mixed>>(R"([null,1,"1"])");
     auto map_variant   = j::parse<std::map<std::string, Mixed>>(R"({"empty":null,"number":3})");
-    if (!array_variant || array_variant->size() != 3 || !std::holds_alternative<std::monostate>((*array_variant)[0]) || !map_variant
+    if (!array_variant || array_variant->size() != 3 || !std::holds_alternative<std::monostate>(array_variant->front()) || !map_variant
         || !map_variant->contains("empty") || !std::holds_alternative<std::monostate>(map_variant->at("empty")))
         return 110;
     auto map_kept = j::serialize(*map_variant, variant_keep);
@@ -246,8 +246,8 @@ int test_json() {
     auto formatted = j::serialize<true>(JsonFormatted{}, formatter);
     if (!formatted || *formatted != R"({"x_nested":[{"fixed-name":4,"x_item_count":3,"x_values":{"untouched":5}}]})") return 64;
     auto formatted_read = j::parse<JsonFormatted>(*formatted, formatter);
-    if (!formatted_read || formatted_read->nested.size() != 1 || formatted_read->nested[0].item_count != 3 || *formatted_read->nested[0].fixed != 4
-        || formatted_read->nested[0].values.at("untouched") != 5)
+    if (!formatted_read || formatted_read->nested.size() != 1 || formatted_read->nested.front().item_count != 3
+        || *formatted_read->nested.front().fixed != 4 || formatted_read->nested.front().values.at("untouched") != 5)
         return 65;
     auto collision = [](std::string_view) { return "fixed-name"; };
     if (j::serialize(JsonFormattedChild{}, collision) || j::parse<JsonFormattedChild>("{}", collision)) return 66;
@@ -273,8 +273,11 @@ int test_json() {
         std::cerr << decoded_data.error() << '\n';
         return 7;
     }
-    if (decoded_data->children.size() != 2 || *decoded_data->children[1].id != 12 || decoded_data->colors[0] != JsonColor::red
-        || !decoded_data->entries["one"] || *decoded_data->entries["one"]->id != 13 || decoded_data->entries["empty"])
+    const auto one         = decoded_data->entries.find("one");
+    const auto empty_entry = decoded_data->entries.find("empty");
+    if (decoded_data->children.size() != 2 || *decoded_data->children.at(1).id != 12 || decoded_data->colors.front() != JsonColor::red
+        || one == decoded_data->entries.end() || !one->second || *one->second->id != 13
+        || (empty_entry != decoded_data->entries.end() && empty_entry->second))
         return 8;
     if (j::parse<std::vector<int>>("[1,]") || j::parse<std::array<int, 2>>("[1]") || j::parse<std::map<std::string, int>>(R"({"a":1,"a":2})"))
         return 9;
@@ -335,7 +338,7 @@ int test_json() {
     auto map_json = j::serialize(mapping);
     if (!map_json) return 24;
     auto map_result = j::parse<decltype(mapping)>(*map_json);
-    if (!map_result || *map_result->at("x")[0].id != 19) return 25;
+    if (!map_result || !map_result->contains("x") || map_result->at("x").empty() || *map_result->at("x").front().id != 19) return 25;
     auto key_json = j::serialize(JsonEscapedKey{});
     if (!key_json) {
         std::cerr << key_json.error() << '\n';
@@ -375,7 +378,7 @@ int test_json() {
     auto            expected_sorted_file = j::serialize<true>(data);
     std::error_code ec;
     std::filesystem::remove(path, ec);
-    if (ec || !loaded_result || loaded.children.size() != 2 || *loaded.children[0].id != 11 || !sorted_saved || !sorted_file || !*sorted_file
+    if (ec || !loaded_result || loaded.children.size() != 2 || *loaded.children.front().id != 11 || !sorted_saved || !sorted_file || !*sorted_file
         || !expected_sorted_file || **sorted_file != *expected_sorted_file)
         return 31;
     j::load_options load_options;
@@ -388,7 +391,7 @@ int test_json() {
     file_value.number              = 99;
     file_ok                        = file_ok && j::load_file(file_value, path, load_options).has_value() && file_value.number == 42;
     auto unchanged                 = r::file_utils::read_file(path);
-    file_ok                        = file_ok && unchanged && *unchanged && **unchanged == **created;
+    file_ok                        = file_ok && unchanged && *unchanged && created && *created && **unchanged == **created;
     file_ok                        = file_ok && r::file_utils::write_file(path, "{").has_value();
     std::string failed_input;
     auto        invalid_read      = j::load_file(file_value, path, formatter, load_options, [&](std::string_view text) { failed_input = text; });
@@ -432,7 +435,7 @@ int test_json() {
     JsonFormatted file_formatted;
     file_formatted.nested.clear();
     file_ok = file_ok && j::load_file(file_formatted, path, formatter).has_value() && file_formatted.nested.size() == 1
-           && file_formatted.nested[0].item_count == 3;
+           && file_formatted.nested.front().item_count == 3;
     file_ok = file_ok && r::file_utils::write_file(path, R"({"first":"bad","items":[1,"bad"],"last":99})").has_value();
     JsonErrorAggregation rewritten_value;
     auto                 conversion_error = j::load_file(rewritten_value, path, j::load_options{});
@@ -464,7 +467,8 @@ int test_json() {
     if (!large_text) return 37;
     auto large_result = j::parse<decltype(large)>(*large_text);
     if (!large_result || large_result->size() != large.size() || *large_result->back().id != 27) return 38;
-    if (!j::deserialize(large, R"([{"child-id":3}])") || large.size() != 1 || *large[0].id != 3 || !j::deserialize(large, "[]") || !large.empty())
+    if (!j::deserialize(large, R"([{"child-id":3}])") || large.size() != 1 || *large.front().id != 3 || !j::deserialize(large, "[]")
+        || !large.empty())
         return 41;
     if (j::parse<bool>("true false") || j::parse<std::optional<int>>("null false") || j::parse<int>("12 34")
         || j::parse<std::string>(R"("valid" "extra")"))

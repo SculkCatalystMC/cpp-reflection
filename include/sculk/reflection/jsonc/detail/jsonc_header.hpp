@@ -16,7 +16,7 @@
 #ifdef JSONC_EXPECTED_NO_DETAIL_INFO
 #error "Reflection requires detailed libjsonc errors"
 #endif
-#include <sculk/jsonc/jsonc.hpp>
+#include <sculk/jsonc/libjsonc.hpp>
 #include <utility>
 
 namespace sculk::reflection::jsonc::detail {

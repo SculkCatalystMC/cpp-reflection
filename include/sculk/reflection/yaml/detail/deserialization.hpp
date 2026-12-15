@@ -95,9 +95,12 @@ std::expected<T, std::string> parse_number(std::string_view text) {
         auto is_digit = [](char ch, bool hex) { return (ch >= '0' && ch <= '9') || (hex && ((ch >= 'a' && ch <= 'f') || (ch >= 'A' && ch <= 'F'))); };
         normalized.reserve(text.size());
         for (std::size_t i = 0; i < text.size(); ++i) {
+            // The loop bounds i and the condition below checks neighboring positions.
+            // NOLINTBEGIN(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
             if (text[i] != '_') normalized.push_back(text[i]);
             else if (i == 0 || i + 1 == text.size() || !is_digit(text[i - 1], hexadecimal) || !is_digit(text[i + 1], hexadecimal))
                 return std::unexpected(error);
+            // NOLINTEND(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
         }
         text = normalized;
     }
@@ -120,8 +123,11 @@ std::expected<T, std::string> parse_number(std::string_view text) {
         }
         if (text.empty()) return std::unexpected(error);
         std::uintmax_t magnitude{};
+        // The size offset denotes the end of the nonempty string view.
+        // NOLINTBEGIN(cppcoreguidelines-pro-bounds-pointer-arithmetic)
         auto [end, ec] = std::from_chars(text.data(), text.data() + text.size(), magnitude, base);
         if (ec != std::errc{} || end != text.data() + text.size()) return std::unexpected(error);
+        // NOLINTEND(cppcoreguidelines-pro-bounds-pointer-arithmetic)
         if constexpr (std::is_signed_v<T>) {
             const auto max = static_cast<std::uintmax_t>(std::numeric_limits<T>::max());
             if (negative) {
@@ -382,13 +388,15 @@ read(T& value, fy_node* node, const deserialization_options& opts, F& formatter,
                 bool element{};
                 result = read(element, item, opts, formatter);
                 if (result) {
-                    if (index < candidate.size()) candidate[index] = element;
+                    if (index < candidate.size()) candidate[index] = element; // NOLINT(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
                     else candidate.push_back(element);
                 }
             } else if constexpr (traits::sequence_traits<V>::value) {
                 if constexpr (traits::sequence_traits<V>::dynamic) {
                     if (index == candidate.size()) candidate.emplace_back();
                 } else if (index >= candidate.size()) return std::unexpected("YAML sequence is too long");
+                // The candidate was grown above, or its fixed size was checked.
+                // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
                 result = read(candidate[index], item, opts, formatter);
             } else {
                 if (index >= std::tuple_size_v<V>) return std::unexpected("YAML sequence is too long");
@@ -461,7 +469,7 @@ read(T& value, fy_node* node, const deserialization_options& opts, F& formatter,
                 [&]<std::size_t... I>(std::index_sequence<I...>) {
                     (
                         [&] {
-                            if (*name != (*names)[I]) return;
+                            if (*name != std::get<I>(*names)) return;
                             matched     = true;
                             auto& field = *aggregate::pointer_at<I>(fields);
                             if (!null_value || accepts_absent<decltype(field)>()) present.emplace(*name);
@@ -502,9 +510,9 @@ read(T& value, fy_node* node, const deserialization_options& opts, F& formatter,
             auto           fields = aggregate::fields(value);
             [&]<std::size_t... I>(std::index_sequence<I...>) {
                 (([&] {
-                     if (present.contains((*names)[I])) return;
+                     if (present.contains(std::get<I>(*names))) return;
                      if constexpr (accepts_absent<decltype(*aggregate::pointer_at<I>(fields))>()) reset_absent(*aggregate::pointer_at<I>(fields));
-                     else if (opts.check_missing_fields) traits::append_error(errors, "missing field: " + (*names)[I]);
+                     else if (opts.check_missing_fields) traits::append_error(errors, "missing field: " + std::get<I>(*names));
                  }()),
                  ...);
             }(std::make_index_sequence<count>{});

@@ -34,6 +34,8 @@ std::expected<void, std::string> merge_sequence_comments(J& target, const J& sou
             auto contains = target.contains(key);
             if (!contains) return std::unexpected(contains.error().message());
             if (!*contains) continue;
+            // JSONC object access returns an expected and is checked below.
+            // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
             auto child = target[key];
             if (!child) return std::unexpected(child.error().message());
             if (auto result = merge_sequence_comments(child->get(), value); !result) return result;
@@ -41,6 +43,8 @@ std::expected<void, std::string> merge_sequence_comments(J& target, const J& sou
     } else if (target.is_array() && source.is_array()) {
         std::vector<bool> matched(target.size());
         for (const auto& old_value : source) {
+            // matched has target.size() entries; JSONC indexing returns a checked expected.
+            // NOLINTBEGIN(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
             for (std::size_t i = 0; i < target.size(); ++i) {
                 if (matched[i]) continue;
                 auto new_value = target[i];
@@ -54,6 +58,7 @@ std::expected<void, std::string> merge_sequence_comments(J& target, const J& sou
                 if (auto result = merge_sequence_comments(new_value->get(), old_value); !result) return result;
                 break;
             }
+            // NOLINTEND(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
         }
     }
     return {};

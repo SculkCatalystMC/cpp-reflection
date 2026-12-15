@@ -48,12 +48,16 @@ constexpr std::optional<T> str_to_num(std::string_view sv) {
             res = std::strtold(input.c_str(), &end);
         }
 
+        // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-pointer-arithmetic) -- the offset is the string's size.
         if (errno == ERANGE || end == input.c_str() || end != input.c_str() + input.size()) { return std::nullopt; }
         return res;
     } else {
         T res{};
+        // The size offset denotes the end of the string view.
+        // NOLINTBEGIN(cppcoreguidelines-pro-bounds-pointer-arithmetic)
         auto [ptr, ec] = std::from_chars(sv.data(), sv.data() + sv.size(), res);
         if (ec != std::errc() || ptr != sv.data() + sv.size()) { return std::nullopt; }
+        // NOLINTEND(cppcoreguidelines-pro-bounds-pointer-arithmetic)
         return res;
     }
 }
@@ -126,6 +130,8 @@ constexpr char to_lower(char c) { return is_upper(c) ? static_cast<char>(c + ('a
  */
 constexpr std::string to_snake_case(std::string_view s, char split = '-') {
     std::string r{};
+    // The loop bounds and explicit neighbor checks keep all subscripts in range.
+    // NOLINTBEGIN(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
     for (size_t i = 0; i < s.size(); ++i) {
         char c        = s[i];
         bool is_upper = std::isupper(static_cast<unsigned char>(c));
@@ -135,6 +141,7 @@ constexpr std::string to_snake_case(std::string_view s, char split = '-') {
             auto next = (i + 1 < s.size()) ? static_cast<unsigned char>(s[i + 1]) : 0;
             if (std::islower(prev) || (std::isupper(prev) && std::islower(next))) { r.push_back(split); }
         }
+        // NOLINTEND(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
         r += is_upper ? static_cast<char>(std::tolower(static_cast<unsigned char>(c))) : c;
     }
     return r;
@@ -164,6 +171,7 @@ constexpr std::string to_pascal_case(std::string_view s) {
 /// @return The converted name using C-locale byte-wise case conversion.
 constexpr std::string to_camel_case(std::string_view s) {
     std::string r = to_pascal_case(s);
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access) -- r is checked for emptiness.
     if (!r.empty()) { r[0] = static_cast<char>(std::tolower(static_cast<unsigned char>(r[0]))); }
     return r;
 }

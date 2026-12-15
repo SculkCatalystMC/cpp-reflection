@@ -13,6 +13,8 @@ namespace sculk::reflection::detail {
 
 inline bool valid_utf8(std::string_view text) {
     std::size_t i = 0;
+    // The leading byte and continuation count are checked before indexing.
+    // NOLINTBEGIN(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
     while (i < text.size()) {
         const auto first = static_cast<unsigned char>(text[i++]);
         if (first < 0x80) continue;
@@ -39,6 +41,7 @@ inline bool valid_utf8(std::string_view text) {
         }
         if (value < minimum || value > 0x10ffff || (value >= 0xd800 && value <= 0xdfff)) return false;
     }
+    // NOLINTEND(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
     return true;
 }
 

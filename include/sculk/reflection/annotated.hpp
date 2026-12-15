@@ -142,6 +142,7 @@ public:
     /// @param index Zero-based comment index.
     /// @param newComment Replacement text.
     constexpr void set_comment(size_t index, std::string_view newComment) {
+        // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access) -- index is checked.
         if (index < comments_.size()) { comments_[index] = newComment; }
     }
 

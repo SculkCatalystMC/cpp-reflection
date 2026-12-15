@@ -72,6 +72,8 @@ struct fixed_string {
     consteval auto operator+(const fixed_string<Y>& other) {
         fixed_string<N + Y> result{};
         std::copy_n(buffer_.data(), N, result.buffer_.data());
+        // N is within the N + Y + 1 element destination buffer.
+        // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-pointer-arithmetic)
         std::copy_n(other.buffer_.data(), Y, N + result.buffer_.data());
         return result;
     }

@@ -16,7 +16,7 @@ backends can be added without making them dependencies of the core.
 | Format                     | Backend                                                       | Backend type   | CMake option              | CMake target             |
 | -------------------------- | ------------------------------------------------------------- | -------------- | ------------------------- | ------------------------ |
 | JSON                       | [simdjson](https://github.com/simdjson/simdjson) 5.4.1        | Static library | `REFLECTION_ENABLE_JSON`  | `reflection::json`       |
-| JSON with Comments (JSONC) | [libjsonc](https://github.com/SculkCatalystMC/libjsonc) 2.0.0 | Header-only    | `REFLECTION_ENABLE_JSONC` | `reflection::jsonc`      |
+| JSON with Comments (JSONC) | [libjsonc](https://github.com/SculkCatalystMC/libjsonc) 2.1.0 | Header-only    | `REFLECTION_ENABLE_JSONC` | `reflection::jsonc`      |
 | YAML                       | [libfyaml](https://github.com/pantoniou/libfyaml) 1.0.0-rc2   | Static library | `REFLECTION_ENABLE_YAML`  | `reflection::yaml`       |
 | TOML                       | [toml11](https://github.com/ToruNiina/toml11) 4.4.0           | Static library | `REFLECTION_ENABLE_TOML`  | `reflection::toml`       |
 | Properties                 | Built-in                                                      | Header-only    | Always available          | `reflection::reflection` |
@@ -423,10 +423,17 @@ Tests are optional. For example, enable all current formats:
 ```sh
 cmake -S . -B build -DREFLECTION_BUILD_TESTS=ON \
   -DREFLECTION_ENABLE_JSON=ON -DREFLECTION_ENABLE_JSONC=ON \
-  -DREFLECTION_ENABLE_YAML=ON
+  -DREFLECTION_ENABLE_YAML=ON -DREFLECTION_ENABLE_TOML=ON
 cmake --build build --config Release
 ctest --test-dir build -C Release --output-on-failure
 ```
+
+## Releasing
+
+Update the CMake project version and add a matching `## [MAJOR.MINOR.PATCH]`
+section to [CHANGELOG.md](CHANGELOG.md), then push a `vMAJOR.MINOR.PATCH` tag.
+The release workflow runs the cross-platform tests before publishing a GitHub
+Release with the complete changelog as its notes.
 
 ## License
 

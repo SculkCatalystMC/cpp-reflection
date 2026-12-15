@@ -31,10 +31,13 @@ namespace enum_detail {
 
 constexpr bool equal_name(std::string_view left, std::string_view right, bool case_sensitive) {
     if (left.size() != right.size()) { return false; }
+    // Both views have the same size, and i is bounded by that size.
+    // NOLINTBEGIN(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
     for (std::size_t i = 0; i < left.size(); ++i) {
         auto lower = [](char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c + ('a' - 'A')) : c; };
         if (case_sensitive ? left[i] != right[i] : lower(left[i]) != lower(right[i])) { return false; }
     }
+    // NOLINTEND(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
     return true;
 }
 
@@ -136,8 +139,8 @@ consteval auto entries() {
         constexpr auto&                                                                  registered = enum_traits<E>::entries;
         constexpr auto                                                                   automatic  = automatic_entries<E>();
         std::array<std::pair<E, std::string_view>, registered.size() + automatic.size()> result{};
-        std::size_t                                                                      count = 0;
-        for (const auto& value : registered) { result[count++] = value; }
+        auto                                                                             output = result.begin();
+        for (const auto& value : registered) { *output++ = value; }
         for (const auto& value : automatic) {
             if (value.second.empty()) { continue; }
             bool shadowed = false;
@@ -147,7 +150,7 @@ consteval auto entries() {
                     break;
                 }
             }
-            if (!shadowed) { result[count++] = value; }
+            if (!shadowed) { *output++ = value; }
         }
         return result;
 #endif
@@ -160,10 +163,10 @@ template <typename E>
 consteval bool valid_entries() {
     if constexpr (requires { enum_traits<E>::entries; }) {
         constexpr auto& values = enum_traits<E>::entries;
-        for (std::size_t i = 0; i < values.size(); ++i) {
-            if (values[i].second.empty() || (enum_traits<E>::is_flags && values[i].second.find('|') != std::string_view::npos)) { return false; }
-            for (std::size_t j = 0; j < i; ++j) {
-                if (values[i].first == values[j].first || values[i].second == values[j].second) { return false; }
+        for (auto current = values.begin(); current != values.end(); ++current) {
+            if (current->second.empty() || (enum_traits<E>::is_flags && current->second.find('|') != std::string_view::npos)) { return false; }
+            for (auto previous = values.begin(); previous != current; ++previous) {
+                if (current->first == previous->first || current->second == previous->second) { return false; }
             }
         }
     }

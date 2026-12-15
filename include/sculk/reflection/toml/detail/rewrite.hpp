@@ -37,6 +37,8 @@ inline std::expected<void, std::string> merge_comments(const node& old_value, no
         const auto&       original = old_value.as_array(std::nothrow);
         auto&             updated  = new_value.as_array(std::nothrow);
         std::vector<bool> used(original.size());
+        // used and original have equal sizes; all selected indices are checked.
+        // NOLINTBEGIN(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
         for (std::size_t i = 0; i < updated.size(); ++i) {
             std::size_t match = original.size();
             for (std::size_t j = 0; j < original.size(); ++j) {
@@ -53,6 +55,7 @@ inline std::expected<void, std::string> merge_comments(const node& old_value, no
         }
         for (std::size_t i = 0; i < original.size(); ++i)
             if (!used[i] && has_comments(original[i])) return std::unexpected("cannot preserve comments for removed TOML array item");
+        // NOLINTEND(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
     } else if (old_value.is_array()) {
         for (const auto& child : old_value.as_array(std::nothrow))
             if (has_comments(child)) return std::unexpected("cannot preserve comments inside replaced TOML array");
@@ -68,6 +71,8 @@ inline std::string_view trailing_comments(std::string_view input, const std::vec
     std::size_t end   = input.size();
     std::size_t first = end;
     bool        found = false;
+    // end stays within input, and offset is checked against npos.
+    // NOLINTBEGIN(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
     while (end > 0) {
         if (input[end - 1] == '\n') --end;
         if (end > 0 && input[end - 1] == '\r') --end;
@@ -83,6 +88,7 @@ inline std::string_view trailing_comments(std::string_view input, const std::vec
         } else break;
         end = start;
     }
+    // NOLINTEND(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
     return found ? input.substr(first) : std::string_view{};
 }
 

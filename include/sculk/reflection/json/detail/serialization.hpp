@@ -136,8 +136,11 @@ write_value(simdjson::builder::string_builder& builder, const T& value, const se
         auto names = reflection::detail::adapters::formatted_field_names<V>(formatter, std::make_index_sequence<count>{});
         if (!names) return std::unexpected(names.error());
         std::array<std::size_t, count> order{};
+        // The indices in order are generated within the bounds shared by names.
+        // NOLINTBEGIN(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
         for (std::size_t i = 0; i < count; ++i) order[i] = i;
         if constexpr (SortKeys) std::ranges::sort(order, {}, [&](std::size_t i) -> const std::string& { return (*names)[i]; });
+        // NOLINTEND(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
         auto fields = aggregate::fields(value);
         builder.start_object();
         std::expected<void, std::string> status;
@@ -150,7 +153,7 @@ write_value(simdjson::builder::string_builder& builder, const T& value, const se
                      if (!opts.keep_null && is_null_field(field)) return;
                      if (!first) builder.append_comma();
                      first = false;
-                     builder.escape_and_append_with_quotes((*names)[I]);
+                     builder.escape_and_append_with_quotes(std::get<I>(*names));
                      builder.append_colon();
                      status = write_value<SortKeys>(builder, field, opts, formatter);
                  }())

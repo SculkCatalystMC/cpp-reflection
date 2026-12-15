@@ -13,7 +13,7 @@ Reflection 是一个 **C++23 纯头反射库**，用于在 C++ 结构与结构�
 | 格式                        | 后端                                                          | 后端类型 | CMake 选项                | CMake 目标               |
 | --------------------------- | ------------------------------------------------------------- | -------- | ------------------------- | ------------------------ |
 | JSON                        | [simdjson](https://github.com/simdjson/simdjson) 5.4.1        | 静态库   | `REFLECTION_ENABLE_JSON`  | `reflection::json`       |
-| JSON with Comments（JSONC） | [libjsonc](https://github.com/SculkCatalystMC/libjsonc) 2.0.0 | 纯头文件 | `REFLECTION_ENABLE_JSONC` | `reflection::jsonc`      |
+| JSON with Comments（JSONC） | [libjsonc](https://github.com/SculkCatalystMC/libjsonc) 2.1.0 | 纯头文件 | `REFLECTION_ENABLE_JSONC` | `reflection::jsonc`      |
 | YAML                        | [libfyaml](https://github.com/pantoniou/libfyaml) 1.0.0-rc2   | 静态库   | `REFLECTION_ENABLE_YAML`  | `reflection::yaml`       |
 | TOML                        | [toml11](https://github.com/ToruNiina/toml11) 4.4.0           | 静态库   | `REFLECTION_ENABLE_TOML`  | `reflection::toml`       |
 | Properties                  | 内置                                                          | 纯头文件 | 始终可用                  | `reflection::reflection` |
@@ -356,10 +356,16 @@ std::optional<std::string_view> input)` 的回调，处理包括文件 I/O 和�
 ```sh
 cmake -S . -B build -DREFLECTION_BUILD_TESTS=ON \
   -DREFLECTION_ENABLE_JSON=ON -DREFLECTION_ENABLE_JSONC=ON \
-  -DREFLECTION_ENABLE_YAML=ON
+  -DREFLECTION_ENABLE_YAML=ON -DREFLECTION_ENABLE_TOML=ON
 cmake --build build --config Release
 ctest --test-dir build -C Release --output-on-failure
 ```
+
+## 发布
+
+更新 CMake 项目版本，并在 [CHANGELOG.md](CHANGELOG.md) 中添加对应的
+`## [MAJOR.MINOR.PATCH]` 章节，然后推送 `vMAJOR.MINOR.PATCH` 标签。
+发布工作流会先运行跨平台测试，全部通过后创建 GitHub Release，并将完整更新日志作为发布说明。
 
 ## 开源协议
 

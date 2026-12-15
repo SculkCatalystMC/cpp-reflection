@@ -40,6 +40,8 @@ inline std::unexpected<std::string> json_error(simdjson::error_code error) { ret
 inline bool valid_number_token(std::string_view token) {
     while (!token.empty() && (token.back() == ' ' || token.back() == '\t' || token.back() == '\r' || token.back() == '\n')) token.remove_suffix(1);
     std::size_t i = 0;
+    // Every subscript is guarded by i < token.size() or follows a nonempty check.
+    // NOLINTBEGIN(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
     if (i < token.size() && token[i] == '-') ++i;
     if (i == token.size()) return false;
     auto digit = [](char c) { return c >= '0' && c <= '9'; };
@@ -61,6 +63,7 @@ inline bool valid_number_token(std::string_view token) {
         while (i < token.size() && digit(token[i])) ++i;
         if (i == start) return false;
     }
+    // NOLINTEND(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
     return i == token.size();
 }
 
@@ -174,7 +177,7 @@ void check_missing_field(
 ) {
     if (seen) return;
     if constexpr (accepts_absent<decltype(*aggregate::pointer_at<I>(fields))>()) reset_absent(*aggregate::pointer_at<I>(fields));
-    else if (opts.check_missing_fields) reflection::detail::adapters::append_error(status, "missing field: " + names[I]);
+    else if (opts.check_missing_fields) reflection::detail::adapters::append_error(status, "missing field: " + std::get<I>(names));
 }
 
 template <typename T, typename Input>
@@ -298,7 +301,7 @@ std::expected<void, std::string> read_value(T& target, Input& input, const deser
                 bool value{};
                 status = read_value(value, item, opts, formatter);
                 if (status) {
-                    if (index < candidate.size()) candidate[index] = value;
+                    if (index < candidate.size()) candidate[index] = value; // NOLINT(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
                     else candidate.push_back(value);
                 }
             } else if constexpr (sequence_traits<V>::value) {
@@ -307,6 +310,8 @@ std::expected<void, std::string> read_value(T& target, Input& input, const deser
                 } else if (index == candidate.size()) {
                     return std::unexpected("array is too long");
                 }
+                // The candidate was grown above, or its fixed size was checked.
+                // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
                 status = read_value(candidate[index], item, opts, formatter);
             } else {
                 if (index >= std::tuple_size_v<V>) return std::unexpected("array is too long");
@@ -367,9 +372,12 @@ std::expected<void, std::string> read_value(T& target, Input& input, const deser
             bool                             matched = false;
             std::expected<void, std::string> status;
             [&]<std::size_t... I>(std::index_sequence<I...>) {
-                ((key == (*names)[I]
-                      ? static_cast<void>(matched = true, seen[I] = true, read_object_field<I>(fields, field, seen[I], status, opts, formatter))
-                      : void()),
+                ((key == std::get<I>(*names) ? static_cast<void>(
+                                                   matched           = true,
+                                                   std::get<I>(seen) = true,
+                                                   read_object_field<I>(fields, field, std::get<I>(seen), status, opts, formatter)
+                                               )
+                                             : void()),
                  ...);
             }(std::make_index_sequence<count>{});
             if (!matched) {
@@ -379,7 +387,7 @@ std::expected<void, std::string> read_value(T& target, Input& input, const deser
             if (!status) reflection::detail::adapters::append_error(errors, "field '" + std::string(key) + "': " + status.error());
         }
         [&]<std::size_t... I>(std::index_sequence<I...>) {
-            (check_missing_field<I>(fields, *names, seen[I], errors, opts), ...);
+            (check_missing_field<I>(fields, *names, std::get<I>(seen), errors, opts), ...);
         }(std::make_index_sequence<count>{});
         return errors;
     } else {

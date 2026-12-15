@@ -36,6 +36,8 @@ std::expected<basic_jsonc<O, A>, std::string> serialize_value(const T& t, const 
     } else if constexpr (concepts::is_jsonc_object<V>) {
         J result = J::object();
         for (const auto& [key, value] : t) {
+            // JSONC object access returns an expected and is checked below.
+            // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
             auto entry = result[key];
             if (!entry) { return std::unexpected(entry.error().message()); }
             entry->get() = J(value);
@@ -127,6 +129,8 @@ std::expected<basic_jsonc<O, A>, std::string> serialize_value(const T& t, const 
             auto exists = result.contains(name);
             if (!exists) { return std::unexpected(exists.error().message()); }
             if (*exists) { return std::unexpected(std::format("duplicate serialized key '{}'", name)); }
+            // JSONC object access returns an expected and is checked below.
+            // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
             auto entry = result[name];
             if (!entry) { return std::unexpected(entry.error().message()); }
             entry->get() = std::move(*value);
@@ -154,6 +158,8 @@ std::expected<basic_jsonc<O, A>, std::string> serialize_value(const T& t, const 
                 status = std::unexpected(std::format("duplicate serialized field '{}'", name));
                 return;
             }
+            // JSONC object access returns an expected and is checked below.
+            // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
             auto entry = result[name];
             if (!entry) {
                 status = std::unexpected(entry.error().message());

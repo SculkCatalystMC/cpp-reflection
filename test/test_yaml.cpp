@@ -152,7 +152,7 @@ int test_yaml() {
         return 109;
     auto array_variant = y::parse<std::vector<Mixed>>("[null, 1, \"1\"]");
     auto map_variant   = y::parse<std::map<std::string, Mixed>>("{empty: null, number: 3}");
-    if (!array_variant || array_variant->size() != 3 || !std::holds_alternative<std::monostate>((*array_variant)[0]) || !map_variant
+    if (!array_variant || array_variant->size() != 3 || !std::holds_alternative<std::monostate>(array_variant->front()) || !map_variant
         || !map_variant->contains("empty") || !std::holds_alternative<std::monostate>(map_variant->at("empty")))
         return 110;
     auto map_kept = y::serialize(*map_variant, variant_keep);
@@ -195,8 +195,8 @@ int test_yaml() {
         || formatted->find("x_untouched") != std::string::npos)
         return 76;
     auto formatted_read = y::parse<YamlFormatted>(*formatted, formatter);
-    if (!formatted_read || formatted_read->nested.size() != 1 || formatted_read->nested[0].item_count != 3 || *formatted_read->nested[0].fixed != 4
-        || formatted_read->nested[0].values.at("untouched") != 5)
+    if (!formatted_read || formatted_read->nested.size() != 1 || formatted_read->nested.front().item_count != 3
+        || *formatted_read->nested.front().fixed != 4 || formatted_read->nested.front().values.at("untouched") != 5)
         return 77;
     auto collision = [](std::string_view) { return "fixed-name"; };
     if (y::serialize(YamlFormattedChild{}, collision) || y::parse<YamlFormattedChild>("{}", collision)) return 78;
@@ -259,8 +259,8 @@ int test_yaml() {
     }
     constexpr std::string_view old_objects = "# sequence\nitems:\n  - value: 1 # field\nremoved: 2\n";
     auto                       objects     = y::parse<YamlObjectSequence>(old_objects);
-    if (!objects) return 47;
-    *objects->items.storage()[0].value = 3;
+    if (!objects || objects->items.storage().empty()) return 47;
+    *objects->items.storage().front().value = 3;
     objects->removed.reset();
     objects->items.storage().push_back(YamlInner{});
     auto encoded_objects   = y::serialize(*objects);
@@ -348,7 +348,7 @@ int test_yaml() {
         auto updated = y::save_file(changed, path, keep_null);
         auto text    = r::file_utils::read_file(path);
         ok           = updated && text && *text;
-        if (ok) {
+        if (ok && text && *text) {
             auto loaded = y::parse<YamlItem>(**text);
             ok          = loaded && loaded->values == changed.values;
         }
@@ -439,7 +439,7 @@ int test_yaml() {
     YamlFormatted file_formatted;
     file_formatted.nested.clear();
     load_policy_ok = load_policy_ok && y::load_file(file_formatted, path, formatter).has_value() && file_formatted.nested.size() == 1
-                  && file_formatted.nested[0].item_count == 3;
+                  && file_formatted.nested.front().item_count == 3;
     load_policy_ok = load_policy_ok && r::file_utils::write_file(path, "# original\nfirst: bad\nitems: [1, bad]\nlast: 99\n").has_value();
     YamlErrorAggregation rewritten_value;
     auto                 conversion_error = y::load_file(rewritten_value, path, y::load_options{});
@@ -448,7 +448,7 @@ int test_yaml() {
                                                             : std::expected<YamlErrorAggregation, std::string>(std::unexpected("read failed"));
     load_policy_ok      = load_policy_ok && !conversion_error && conversion_error.error().find("first") != std::string::npos
                        && conversion_error.error().find("items") != std::string::npos && rewritten_data && rewritten_data->first == 11
-                       && rewritten_data->items == std::vector<int>{3, 4} && rewritten_data->last == 99
+                       && rewritten_data->items == std::vector<int>{3, 4} && rewritten_data->last == 99 && rewritten_text && *rewritten_text
                        && (**rewritten_text).find("# original") != std::string::npos;
     std::filesystem::remove(path, ec);
     if (!load_policy_ok || ec) return 66;
@@ -651,7 +651,7 @@ int test_yaml() {
     auto file_graph_again = file_graph_text && *file_graph_text ? y::parse<y::document>(**file_graph_text)
                                                                 : std::expected<y::document, std::string>(std::unexpected("cannot read file"));
     std::filesystem::remove(path, ec);
-    if (ec || !file_graph_again || (**file_graph_text).find("graph comment") == std::string::npos) return 98;
+    if (ec || !file_graph_again || !file_graph_text || !*file_graph_text || (**file_graph_text).find("graph comment") == std::string::npos) return 98;
     if (!r::file_utils::write_file(path, tagged_source)) return 106;
     auto saved_tagged       = y::save_file(*custom_tags, path);
     auto saved_tagged_text  = r::file_utils::read_file(path);
@@ -660,7 +660,8 @@ int test_yaml() {
                                 : std::expected<YamlTaggedValues, std::string>(std::unexpected("cannot read file"));
     std::filesystem::remove(path, ec);
     if (ec || !saved_tagged || !saved_tagged_value || saved_tagged_value->ports.tag != custom_tags->ports.tag
-        || saved_tagged_value->ports.value != custom_tags->ports.value || (**saved_tagged_text).find("ports comment") == std::string::npos)
+        || saved_tagged_value->ports.value != custom_tags->ports.value || !saved_tagged_text || !*saved_tagged_text
+        || (**saved_tagged_text).find("ports comment") == std::string::npos)
         return 107;
     constexpr std::string_view alias_document = "# shared\nfirst: &ports [80, 443]\nsecond: *ports # second\n";
     auto                       alias_values   = y::parse<YamlAliases>(alias_document);
@@ -728,16 +729,17 @@ int test_yaml() {
     auto nested_comment = y::serialize(std::vector<r::annotated<std::vector<int>, "inner sequence">>{{{1, 2}}});
     if (!nested_comment || nested_comment->find("inner sequence") == std::string::npos) return 31;
     auto nested_collection = y::parse<std::vector<r::annotated<std::vector<int>>>>(*nested_comment);
-    if (!nested_collection || nested_collection->size() != 1 || (*nested_collection)[0].get_comments().empty()) return 33;
+    if (!nested_collection || nested_collection->size() != 1 || nested_collection->front().get_comments().empty()) return 33;
     auto objects_with_collection = y::serialize(std::vector<YamlInnerCollection>{{}});
     if (!objects_with_collection) {
         std::cerr << "objects with collection: " << objects_with_collection.error() << '\n';
         return 49;
     }
     auto read_objects_with_collection = y::parse<std::vector<YamlInnerCollection>>(*objects_with_collection);
-    if (!read_objects_with_collection || (*read_objects_with_collection)[0].values.get_comments().empty()) return 50;
+    if (!read_objects_with_collection || read_objects_with_collection->empty() || read_objects_with_collection->front().values.get_comments().empty())
+        return 50;
     std::vector<YamlInner> multi_field(1);
-    multi_field[0].value.set_comments({"first", "second"});
+    multi_field.front().value.set_comments({"first", "second"});
     auto encoded_field_comments = y::serialize(multi_field);
     if (!encoded_field_comments) {
         std::cerr << "multiple sequence field comments: " << encoded_field_comments.error() << '\n';
@@ -746,7 +748,7 @@ int test_yaml() {
     auto decoded_field_comments = y::parse<std::vector<YamlInner>>(*encoded_field_comments);
     if (!decoded_field_comments || decoded_field_comments->empty()) return 55;
     std::string field_comments;
-    for (const auto& comment : (*decoded_field_comments)[0].value.get_comments()) field_comments += comment;
+    for (const auto& comment : decoded_field_comments->front().value.get_comments()) field_comments += comment;
     if (field_comments.find("first") == std::string::npos || field_comments.find("second") == std::string::npos) return 56;
     auto annotated_objects = y::serialize(std::vector<r::annotated<YamlInner, "item comment">>{{YamlInner{}}});
     if (!annotated_objects) {
@@ -754,17 +756,17 @@ int test_yaml() {
         return 57;
     }
     auto parsed_annotated_objects = y::parse<std::vector<r::annotated<YamlInner>>>(*annotated_objects);
-    if (!parsed_annotated_objects || parsed_annotated_objects->empty() || (*parsed_annotated_objects)[0].get_comments().empty()
-        || (*parsed_annotated_objects)[0].storage().value.get_comments().empty())
+    if (!parsed_annotated_objects || parsed_annotated_objects->empty() || parsed_annotated_objects->front().get_comments().empty()
+        || parsed_annotated_objects->front().storage().value.get_comments().empty())
         return 58;
     std::string item_comments, inner_comments;
-    for (const auto& comment : (*parsed_annotated_objects)[0].get_comments()) item_comments += comment;
-    for (const auto& comment : (*parsed_annotated_objects)[0].storage().value.get_comments()) inner_comments += comment;
+    for (const auto& comment : parsed_annotated_objects->front().get_comments()) item_comments += comment;
+    for (const auto& comment : parsed_annotated_objects->front().storage().value.get_comments()) inner_comments += comment;
     if (item_comments.find("item comment") == std::string::npos || item_comments.find("default field comment") != std::string::npos
         || inner_comments.find("default field comment") == std::string::npos || inner_comments.find("item comment") != std::string::npos)
         return 59;
     std::vector<r::annotated<YamlInner, "item comment">> multi_annotated{{YamlInner{}}};
-    multi_annotated[0].storage().value.set_comments({"first field", "second field"});
+    multi_annotated.front().storage().value.set_comments({"first field", "second field"});
     auto encoded_multi_annotated = y::serialize(multi_annotated);
     if (!encoded_multi_annotated) {
         std::cerr << "multiline annotated object: " << encoded_multi_annotated.error() << '\n';
@@ -773,7 +775,7 @@ int test_yaml() {
     auto parsed_multi_annotated = y::parse<std::vector<r::annotated<YamlInner>>>(*encoded_multi_annotated);
     if (!parsed_multi_annotated || parsed_multi_annotated->empty()) return 63;
     std::string split_comments;
-    for (const auto& comment : (*parsed_multi_annotated)[0].storage().value.get_comments()) split_comments += comment;
+    for (const auto& comment : parsed_multi_annotated->front().storage().value.get_comments()) split_comments += comment;
     if (split_comments.find("first field") == std::string::npos || split_comments.find("second field") == std::string::npos) return 64;
     auto annotated_collection_objects = y::serialize(std::vector<r::annotated<YamlInnerCollection, "item comment">>{{YamlInnerCollection{}}});
     if (!annotated_collection_objects) {
@@ -781,8 +783,8 @@ int test_yaml() {
         return 60;
     }
     auto parsed_collection_objects = y::parse<std::vector<r::annotated<YamlInnerCollection>>>(*annotated_collection_objects);
-    if (!parsed_collection_objects || parsed_collection_objects->empty() || (*parsed_collection_objects)[0].get_comments().empty()
-        || (*parsed_collection_objects)[0].storage().values.get_comments().empty())
+    if (!parsed_collection_objects || parsed_collection_objects->empty() || parsed_collection_objects->front().get_comments().empty()
+        || parsed_collection_objects->front().storage().values.get_comments().empty())
         return 61;
     return 0;
 }

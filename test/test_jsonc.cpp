@@ -260,6 +260,7 @@ template <bool O, bool A>
 void round_trip() {
     Settings input;
     input.json_objects.emplace_back();
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access) -- object subscript inserts a key.
     input.json_objects.back()["value"] = 13;
     auto encoded                       = j::serialize<O, A>(input);
     CHECK(encoded.has_value());
@@ -296,7 +297,9 @@ void round_trip() {
     CHECK(result.json_objects.size() == 1);
     if (result.json_objects.size() == 1) {
         const auto& object = result.json_objects.front();
-        auto        value  = object["value"];
+        // JSONC object access returns an expected and is checked below.
+        // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
+        auto value = object["value"];
         CHECK(value.has_value());
         if (value) {
             auto number = value->get().get<int>();
@@ -493,6 +496,8 @@ void null_and_unknown_options() {
     auto retained  = j::serialize(result, keep);
     CHECK(retained);
     if (retained) {
+        // JSONC object access returns an expected and is checked below.
+        // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
         auto item = (*retained)["optional"];
         CHECK(item && item->get().is_null());
     }
@@ -513,7 +518,7 @@ void sequence_comments() {
         && (**content).find("all ports") != std::string::npos
     );
     CHECK(r::file_utils::write_file(path, input));
-    value.ports.storage()[0] = 81;
+    value.ports.storage().front() = 81;
     CHECK(j::save_file(value, path));
     content = r::file_utils::read_file(path);
     CHECK(content && *content && (**content).find("first port") == std::string::npos && (**content).find("second port") != std::string::npos);
@@ -524,7 +529,7 @@ void sequence_comments() {
     options.rewrite_condition = j::load_options::policy::never_rewrite;
     CHECK(j::load_file(objects, path, options));
     if (!objects.items.empty()) {
-        *objects.items[0].value = 2;
+        *objects.items.front().value = 2;
         CHECK(j::save_file(objects, path));
         content = r::file_utils::read_file(path);
         CHECK(content && *content && (**content).find("value comment") != std::string::npos);

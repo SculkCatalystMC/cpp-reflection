@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.20)
 
-project(Reflection VERSION 0.1.0 LANGUAGES CXX)
+project(Reflection VERSION 2.0.0 LANGUAGES CXX)
 
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
@@ -124,6 +124,8 @@ if(REFLECTION_ENABLE_YAML)
     function(reflection_fetch_libfyaml)
         set(BUILD_SHARED_LIBS OFF)
         set(BUILD_TESTING OFF)
+        set(CMAKE_C_CLANG_TIDY "")
+        set(CMAKE_CXX_CLANG_TIDY "")
         set(ENABLE_GENERIC OFF)
         set(ENABLE_REFLECTION OFF)
         set(ENABLE_NETWORK OFF)
@@ -220,7 +222,7 @@ if(REFLECTION_ENABLE_JSONC)
     FetchContent_Declare(
         libjsonc
         GIT_REPOSITORY https://github.com/SculkCatalystMC/libjsonc.git
-        GIT_TAG v2.0.0
+        GIT_TAG v2.1.0
     )
 
     function(reflection_fetch_libjsonc)

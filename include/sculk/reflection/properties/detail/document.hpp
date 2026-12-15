@@ -60,16 +60,21 @@ inline void append_utf8(std::string& out, std::uint32_t c) {
 inline std::expected<std::uint32_t, std::string> unicode_escape(std::string_view text, std::size_t& pos) {
     if (text.size() - pos < 4) return std::unexpected("incomplete Unicode escape");
     std::uint32_t code = 0;
+    // decode supplies an in-range position; four remaining characters were checked.
+    // NOLINTBEGIN(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
     for (int i = 0; i < 4; ++i) {
         const int digit = hex_digit(text[pos++]);
         if (digit < 0) return std::unexpected("invalid Unicode escape");
         code = code * 16 + static_cast<std::uint32_t>(digit);
     }
+    // NOLINTEND(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
     return code;
 }
 
 inline std::expected<std::string, std::string> decode(std::string_view text) {
     std::string result;
+    // Each escape and surrogate access is checked against the remaining input.
+    // NOLINTBEGIN(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
     for (std::size_t i = 0; i < text.size();) {
         char ch = text[i++];
         if (ch != '\\') {
@@ -97,13 +102,14 @@ inline std::expected<std::string, std::string> decode(std::string_view text) {
             append_utf8(result, code);
         } else result.push_back(ch);
     }
+    // NOLINTEND(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
     return result;
 }
 
 inline std::string escape(std::string_view text, bool key) {
     std::string result;
     for (std::size_t i = 0; i < text.size(); ++i) {
-        const char ch = text[i];
+        const char ch = text[i]; // NOLINT(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access) -- i is bounded by text.size().
         if (ch == '\\') result += "\\\\";
         else if (ch == '\t') result += "\\t";
         else if (ch == '\n') result += "\\n";
@@ -134,6 +140,8 @@ inline std::expected<document, std::string> parse_document(std::string_view text
     std::string prefix, logical;
     std::size_t pos = 0, line = 0, logical_line = 0;
     bool        continuing = false;
+    // Each cursor is bounded by its corresponding input or logical line.
+    // NOLINTBEGIN(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
     while (pos < text.size()) {
         ++line;
         const auto start = pos;
@@ -180,6 +188,7 @@ inline std::expected<document, std::string> parse_document(std::string_view text
         prefix.clear();
         logical.clear();
     }
+    // NOLINTEND(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
     result.trailing = std::move(prefix);
     return result;
 }
@@ -194,6 +203,7 @@ inline std::vector<std::string> comments(std::string_view prefix) {
         while (!line.empty() && whitespace(line.front())) line.remove_prefix(1);
         if (!line.empty() && (line.front() == '#' || line.front() == '!')) result.emplace_back(line.substr(1));
         start = end;
+        // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access) -- start is checked before access.
         while (start < prefix.size() && (prefix[start] == '\r' || prefix[start] == '\n')) ++start;
     }
     return result;
@@ -210,6 +220,7 @@ inline std::string comment_prefix(const std::vector<std::string>& values) {
             result.push_back('\n');
             if (end == std::string::npos) break;
             start = end + 1;
+            // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access) -- find returned end and start is checked.
             if (value[end] == '\r' && start < value.size() && value[start] == '\n') ++start;
         } while (start <= value.size());
     }

@@ -160,6 +160,8 @@ std::expected<void, std::string> read(T& value, const node& input, const deseria
         else if constexpr (traits::sequence_traits<V>::value) {
             if (candidate.size() != array.size()) return std::unexpected("incorrect TOML array length");
         } else if (std::tuple_size_v<V> != array.size()) return std::unexpected("incorrect TOML array length");
+        // The candidate was resized or its size checked against the input array.
+        // NOLINTBEGIN(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
         for (std::size_t i = 0; i < array.size(); ++i) {
             std::expected<void, std::string> result;
             if constexpr (traits::vector_bool_traits<V>::value) {
@@ -172,6 +174,7 @@ std::expected<void, std::string> read(T& value, const node& input, const deseria
                     ((i == I ? static_cast<void>(result = read(std::get<I>(candidate), array[i], opts, formatter)) : void()), ...);
                 }(std::make_index_sequence<std::tuple_size_v<V>>{});
             }
+            // NOLINTEND(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
             if (!result) return std::unexpected("array item " + std::to_string(i) + ": " + result.error());
         }
         value = std::move(candidate);
@@ -199,12 +202,12 @@ std::expected<void, std::string> read(T& value, const node& input, const deseria
             (
                 [&] {
                     auto& field = *aggregate::pointer_at<I>(fields);
-                    auto  found = table.find((*names)[I]);
+                    auto  found = table.find(std::get<I>(*names));
                     if (found == table.end()) {
                         if constexpr (accepts_absent<decltype(field)>()) reset_absent(field);
-                        else if (opts.check_missing_fields) traits::append_error(errors, "missing field: " + (*names)[I]);
+                        else if (opts.check_missing_fields) traits::append_error(errors, "missing field: " + std::get<I>(*names));
                     } else if (auto result = read(field, found->second, opts, formatter); !result) {
-                        traits::append_error(errors, "field '" + (*names)[I] + "': " + result.error());
+                        traits::append_error(errors, "field '" + std::get<I>(*names) + "': " + result.error());
                     }
                 }(),
                 ...);

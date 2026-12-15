@@ -31,6 +31,8 @@ inline void format_output(std::string& output, const serialization_options& opts
         result               += "\\u";
         for (int shift = 12; shift >= 0; shift -= 4) result.push_back(hex[(value >> shift) & 0xf]);
     };
+    // The builder validates UTF-8 before formatting, so multibyte sequences are complete.
+    // NOLINTBEGIN(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
     for (std::size_t i = 0; i < output.size(); ++i) {
         const auto ch = static_cast<unsigned char>(output[i]);
         if (opts.ensure_ascii && ch >= 0x80) {
@@ -84,6 +86,7 @@ inline void format_output(std::string& output, const serialization_options& opts
             result += ": ";
         } else result.push_back(static_cast<char>(ch));
     }
+    // NOLINTEND(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
     output = std::move(result);
 }
 

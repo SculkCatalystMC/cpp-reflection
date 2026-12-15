@@ -103,7 +103,7 @@ std::expected<node, std::string> write(const T& value, const serialization_optio
             if (!names) return std::unexpected(names.error());
             auto fields = aggregate::fields(value);
             [&]<std::size_t... I>(std::index_sequence<I...>) {
-                (append((*names)[I], *aggregate::pointer_at<I>(fields)), ...);
+                (append(std::get<I>(*names), *aggregate::pointer_at<I>(fields)), ...);
             }(std::make_index_sequence<count>{});
         }
         if (!status) return std::unexpected(status.error());

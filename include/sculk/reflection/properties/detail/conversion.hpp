@@ -134,6 +134,7 @@ std::expected<std::string, std::string> write_value(const T& value, const serial
         if constexpr (std::is_floating_point_v<V>)
             if (!std::isfinite(value)) return std::unexpected("non-finite number");
         char buffer[128];
+        // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-pointer-arithmetic) -- the offset is the buffer size.
         auto [end, error] = std::to_chars(buffer, buffer + sizeof(buffer), value);
         if (error != std::errc{}) return std::unexpected("cannot format number");
         return std::string(buffer, end);
@@ -170,16 +171,16 @@ std::expected<void, std::string> read_object(T& value, const document& doc, cons
         (
             [&] {
                 auto& field = *aggregate::pointer_at<I>(fields);
-                auto* item  = find(doc, (*names)[I]);
+                auto* item  = find(doc, std::get<I>(*names));
                 if (!item) {
                     if constexpr (accepts_absent<decltype(field)>()) {
                         if (auto result = read_value(field, {}, opts); !result)
-                            adapters::append_error(errors, "field '" + (*names)[I] + "': " + result.error());
-                    } else if (opts.check_missing_fields) adapters::append_error(errors, "missing field: " + (*names)[I]);
+                            adapters::append_error(errors, "field '" + std::get<I>(*names) + "': " + result.error());
+                    } else if (opts.check_missing_fields) adapters::append_error(errors, "missing field: " + std::get<I>(*names));
                     return;
                 }
                 auto result = read_value(field, item->value, opts);
-                if (!result) adapters::append_error(errors, "field '" + (*names)[I] + "': " + result.error());
+                if (!result) adapters::append_error(errors, "field '" + std::get<I>(*names) + "': " + result.error());
                 else set_comments(field, opts.ignore_comments ? std::vector<std::string>{} : comments(item->prefix));
             }(),
             ...);
@@ -215,27 +216,27 @@ write_object(const T& value, document& doc, const serialization_options& opts, F
                 const auto& field   = *aggregate::pointer_at<I>(fields);
                 auto        encoded = write_value(field, opts);
                 if (!encoded) {
-                    status = std::unexpected("field '" + (*names)[I] + "': " + encoded.error());
+                    status = std::unexpected("field '" + std::get<I>(*names) + "': " + encoded.error());
                     return;
                 }
-                if (!valid_utf8((*names)[I]) || !valid_utf8(*encoded)) {
-                    status = std::unexpected("field '" + (*names)[I] + "': invalid UTF-8");
+                if (!valid_utf8(std::get<I>(*names)) || !valid_utf8(*encoded)) {
+                    status = std::unexpected("field '" + std::get<I>(*names) + "': invalid UTF-8");
                     return;
                 }
-                auto* item = find(doc, (*names)[I]);
+                auto* item = find(doc, std::get<I>(*names));
                 if (!item) {
                     auto prefix = comment_prefix(get_comments(field));
                     if (!opts.ignore_comments && !valid_utf8(prefix)) {
-                        status = std::unexpected("field '" + (*names)[I] + "': comment contains invalid UTF-8");
+                        status = std::unexpected("field '" + std::get<I>(*names) + "': comment contains invalid UTF-8");
                         return;
                     }
-                    doc.entries.push_back({(*names)[I], std::move(*encoded), std::move(prefix)});
+                    doc.entries.push_back({std::get<I>(*names), std::move(*encoded), std::move(prefix)});
                 } else {
                     item->value = std::move(*encoded);
                     if (!preserve_comments) {
                         auto prefix = comment_prefix(get_comments(field));
                         if (!opts.ignore_comments && !valid_utf8(prefix)) {
-                            status = std::unexpected("field '" + (*names)[I] + "': comment contains invalid UTF-8");
+                            status = std::unexpected("field '" + std::get<I>(*names) + "': comment contains invalid UTF-8");
                             return;
                         }
                         item->prefix = std::move(prefix);

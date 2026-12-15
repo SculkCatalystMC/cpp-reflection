@@ -146,7 +146,7 @@ std::expected<node_ptr, std::string> write(
             if (!names) return std::unexpected(names.error());
             auto fields = aggregate::fields(value);
             [&]<std::size_t... I>(std::index_sequence<I...>) {
-                (append((*names)[I], *aggregate::pointer_at<I>(fields)), ...);
+                (append(std::get<I>(*names), *aggregate::pointer_at<I>(fields)), ...);
             }(std::make_index_sequence<count>{});
         }
         if (!status) return std::unexpected(status.error());
@@ -175,6 +175,7 @@ std::expected<node_ptr, std::string> write(
             }
             if (text.empty()) {
                 char buffer[128];
+                // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-pointer-arithmetic) -- the offset is the buffer size.
                 auto [end, error] = std::to_chars(buffer, buffer + sizeof(buffer), value);
                 if (error != std::errc{}) return std::unexpected("cannot format YAML number");
                 text.assign(buffer, end);
