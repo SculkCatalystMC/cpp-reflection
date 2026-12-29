@@ -19,6 +19,7 @@ template <bool O, bool A, typename T, typename F>
 std::expected<basic_jsonc<O, A>, std::string> serialize_value(const T& t, const serialization_options& opts, F& formatter) {
     using J = basic_jsonc<O, A>;
     using V = std::remove_cvref_t<T>;
+    static_assert(traits::serializer_conversion_count_v<V, O, A> <= 1, "JSONC serializer must define at most one conversion pair");
     if constexpr (std::same_as<V, std::monostate>) {
         return J(nullptr);
     } else if constexpr (reflection::concepts::is_arithmetic<V>) {
@@ -119,7 +120,12 @@ std::expected<basic_jsonc<O, A>, std::string> serialize_value(const T& t, const 
         }
         return result;
     } else if constexpr (concepts::is_associative<V>) {
-        static_assert(traits::is_stringifiable_type_v<typename V::key_type, O, A>, "map keys must be convertible to strings");
+        using Key = typename V::key_type;
+        static_assert(traits::serializer_conversion_count_v<Key, O, A> <= 1, "JSONC map key serializer must define at most one conversion pair");
+        static_assert(
+            traits::serializer_conversion_count_v<Key, O, A> > 1 || traits::is_stringifiable_type_v<Key, O, A>,
+            "map keys must be convertible to strings"
+        );
         J result = J::object();
         for (const auto& [key, element] : t) {
             auto value = serialize_value<O, A>(element, opts, formatter);

@@ -7,6 +7,7 @@
 
 #pragma once
 
+#include "sculk/reflection/result.hpp"
 #include "sculk/reflection/utils/string_utils.hpp"
 #include "sculk/reflection/yaml/detail/common.hpp"
 
@@ -85,9 +86,10 @@ inline std::expected<void, std::string> preserve_alias_comments(fy_node* node, s
 }
 
 template <typename T>
-std::expected<T, std::string> parse_number(std::string_view text) {
-    constexpr auto error = "invalid or out-of-range YAML number";
-    std::string    normalized;
+result_t<T> parse_number(std::string_view text) {
+    const error_info invalid{error_code::invalid_value, "invalid YAML number"};
+    const error_info range{error_code::value_out_of_range, "YAML number is out of range"};
+    std::string      normalized;
     if (text.find('_') != std::string_view::npos) {
         auto digits = text;
         if (!digits.empty() && (digits.front() == '+' || digits.front() == '-')) digits.remove_prefix(1);
@@ -99,7 +101,7 @@ std::expected<T, std::string> parse_number(std::string_view text) {
             // NOLINTBEGIN(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
             if (text[i] != '_') normalized.push_back(text[i]);
             else if (i == 0 || i + 1 == text.size() || !is_digit(text[i - 1], hexadecimal) || !is_digit(text[i + 1], hexadecimal))
-                return std::unexpected(error);
+                return std::unexpected(invalid);
             // NOLINTEND(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
         }
         text = normalized;
@@ -121,22 +123,23 @@ std::expected<T, std::string> parse_number(std::string_view text) {
             base = 2;
             text.remove_prefix(2);
         }
-        if (text.empty()) return std::unexpected(error);
+        if (text.empty()) return std::unexpected(invalid);
         std::uintmax_t magnitude{};
         // The size offset denotes the end of the nonempty string view.
         // NOLINTBEGIN(cppcoreguidelines-pro-bounds-pointer-arithmetic)
         auto [end, ec] = std::from_chars(text.data(), text.data() + text.size(), magnitude, base);
-        if (ec != std::errc{} || end != text.data() + text.size()) return std::unexpected(error);
+        if (ec == std::errc::result_out_of_range) return std::unexpected(range);
+        if (ec != std::errc{} || end != text.data() + text.size()) return std::unexpected(invalid);
         // NOLINTEND(cppcoreguidelines-pro-bounds-pointer-arithmetic)
         if constexpr (std::is_signed_v<T>) {
             const auto max = static_cast<std::uintmax_t>(std::numeric_limits<T>::max());
             if (negative) {
-                if (magnitude > max + 1) return std::unexpected(error);
+                if (magnitude > max + 1) return std::unexpected(range);
                 if (magnitude == max + 1) return std::numeric_limits<T>::min();
                 return static_cast<T>(-static_cast<std::intmax_t>(magnitude));
             }
-            if (magnitude > max) return std::unexpected(error);
-        } else if (negative || magnitude > std::numeric_limits<T>::max()) return std::unexpected(error);
+            if (magnitude > max) return std::unexpected(range);
+        } else if (negative || magnitude > std::numeric_limits<T>::max()) return std::unexpected(range);
         return static_cast<T>(magnitude);
     } else {
         if (text == ".inf" || text == ".Inf" || text == ".INF" || text == "+.inf" || text == "+.Inf" || text == "+.INF")
@@ -144,9 +147,36 @@ std::expected<T, std::string> parse_number(std::string_view text) {
         if (text == "-.inf" || text == "-.Inf" || text == "-.INF") return -std::numeric_limits<T>::infinity();
         if (text == ".nan" || text == ".NaN" || text == ".NAN") return std::numeric_limits<T>::quiet_NaN();
         if (!text.empty() && text.front() == '+') text.remove_prefix(1);
-        if (text.empty() || text.find_first_not_of("0123456789+-.eE") != std::string_view::npos) return std::unexpected(error);
-        auto value = string_utils::str_to_num<T>(text);
-        if (!value || !std::isfinite(*value)) return std::unexpected(error);
+        auto valid_decimal = [](std::string_view number) {
+            std::size_t position{};
+            if (position < number.size() && number.at(position) == '-') ++position;
+            const auto integer_start = position;
+            while (position < number.size() && number.at(position) >= '0' && number.at(position) <= '9') ++position;
+            const bool has_integer  = position != integer_start;
+            bool       has_fraction = false;
+            if (position < number.size() && number.at(position) == '.') {
+                ++position;
+                const auto fraction_start = position;
+                while (position < number.size() && number.at(position) >= '0' && number.at(position) <= '9') ++position;
+                has_fraction = position != fraction_start;
+            }
+            if (!has_integer && !has_fraction) return false;
+            if (position < number.size() && (number.at(position) == 'e' || number.at(position) == 'E')) {
+                ++position;
+                if (position < number.size() && (number.at(position) == '+' || number.at(position) == '-')) ++position;
+                const auto exponent_start = position;
+                while (position < number.size() && number.at(position) >= '0' && number.at(position) <= '9') ++position;
+                if (position == exponent_start) return false;
+            }
+            return position == number.size();
+        };
+        if (text.empty() || !valid_decimal(text)) return std::unexpected(invalid);
+        auto value = string_utils::detail::parse_number<T>(text);
+        if (!value)
+            return std::unexpected(
+                error_info{value.error(), value.error() == error_code::invalid_value ? "invalid YAML number" : "YAML number is out of range"}
+            );
+        if (!std::isfinite(*value)) return std::unexpected(range);
         return *value;
     }
 }
@@ -211,11 +241,11 @@ void read_key_comments(T& value, fy_node* key, fy_node* child, fy_node* inherite
 }
 
 template <typename T, typename F>
-std::expected<void, std::string>
+result_t<>
 read(T& value, fy_node* node, const deserialization_options& opts, F& formatter, bool item_comment_consumed = false, bool tag_consumed = false) {
     using V = std::remove_cvref_t<T>;
-    if (!node) return std::unexpected("missing YAML node");
-    if (fy_node_is_alias(node)) return std::unexpected("YAML aliases are not supported");
+    if (!node) return std::unexpected(error_info{error_code::invalid_value, "missing YAML node"});
+    if (fy_node_is_alias(node)) return std::unexpected(error_info{error_code::invalid_value, "YAML aliases are not supported"});
     const auto tag = node_tag(node);
     if constexpr (!(traits::renamed_traits<V>::value || annotated_traits<V>::value || ranged_traits<V>::value || dispatcher_traits<V>::value
                     || traits::optional_traits<V>::value || tagged_traits<V>::value || traits::variant_traits<V>::value || has_custom<V>)) {
@@ -233,7 +263,7 @@ read(T& value, fy_node* node, const deserialization_options& opts, F& formatter,
                 compatible = tag == "tag:yaml.org,2002:seq";
             else if constexpr (extended::associative<V> || (std::is_aggregate_v<V> && std::is_class_v<V>))
                 compatible = tag == "tag:yaml.org,2002:map";
-            if (!compatible) return std::unexpected("YAML tag is incompatible with the destination type");
+            if (!compatible) return std::unexpected(error_info{error_code::type_mismatch, "YAML tag is incompatible with the destination type"});
         }
     }
     if constexpr (
@@ -271,12 +301,14 @@ read(T& value, fy_node* node, const deserialization_options& opts, F& formatter,
         return result;
     } else if constexpr (has_custom<V> && extended::representation<serializer, V>().first == extended::conversion_kind::any_number) {
         auto text = scalar(node);
-        if (!text || fy_node_get_style(node) != FYNS_PLAIN || !extended::valid_number(*text)
+        if (!text) return std::unexpected(error_info{error_code::type_mismatch, text.error()});
+        if (fy_node_get_style(node) != FYNS_PLAIN
             || (!tag_consumed && !tagged_traits<V>::value && !tag.empty() && tag != "!" && tag != "tag:yaml.org,2002:int"
                 && tag != "tag:yaml.org,2002:float"))
-            return std::unexpected("expected a YAML number");
+            return std::unexpected(error_info{error_code::type_mismatch, "expected a YAML number"});
+        if (!extended::valid_number(*text)) return std::unexpected(error_info{error_code::invalid_value, "invalid YAML number"});
         auto converted = serializer<V>::from_any_number(*text);
-        if (!converted) return std::unexpected("custom YAML conversion failed");
+        if (!converted) return std::unexpected(error_info{error_code::conversion_error, "custom YAML conversion failed"});
         value = std::move(*converted);
         if constexpr (tagged_traits<V>::value) {
             if (tag.empty() || tag.starts_with('!')) value.tag.assign(tag);
@@ -290,7 +322,7 @@ read(T& value, fy_node* node, const deserialization_options& opts, F& formatter,
         if (auto result = read(representation, node, opts, formatter, item_comment_consumed, tag_consumed || tagged_traits<V>::value); !result)
             return result;
         auto converted = extended::from_representation<serializer, V>(representation);
-        if (!converted) return std::unexpected("custom YAML conversion failed");
+        if (!converted) return std::unexpected(error_info{error_code::conversion_error, "custom YAML conversion failed"});
         value = std::move(*converted);
         if constexpr (tagged_traits<V>::value) {
             if (tag.empty() || tag.starts_with('!')) value.tag.assign(tag);
@@ -301,12 +333,12 @@ read(T& value, fy_node* node, const deserialization_options& opts, F& formatter,
     } else if constexpr (traits::optional_traits<V>::value) {
         if (fy_node_get_type(node) == FYNT_SCALAR) {
             auto text = scalar(node);
-            if (!text) return std::unexpected(text.error());
+            if (!text) return std::unexpected(error_info{error_code::type_mismatch, text.error()});
             if (is_null(node, *text)) {
                 value.reset();
                 return {};
             }
-            if (tag == "tag:yaml.org,2002:null") return std::unexpected("invalid explicit YAML null");
+            if (tag == "tag:yaml.org,2002:null") return std::unexpected(error_info{error_code::invalid_value, "invalid explicit YAML null"});
         }
         auto candidate = value;
         if (!candidate) candidate.emplace();
@@ -320,10 +352,11 @@ read(T& value, fy_node* node, const deserialization_options& opts, F& formatter,
         scalar_kind kind = scalar_kind::other;
         if (fy_node_get_type(node) == FYNT_SCALAR) {
             auto text = scalar(node);
-            if (!text) return std::unexpected(text.error());
+            if (!text) return std::unexpected(error_info{error_code::type_mismatch, text.error()});
             null_value    = is_null(node, *text);
             string_scalar = tag == "tag:yaml.org,2002:str" || (tag.empty() && fy_node_get_style(node) != FYNS_PLAIN);
-            if (!null_value && tag == "tag:yaml.org,2002:null") return std::unexpected("invalid explicit YAML null");
+            if (!null_value && tag == "tag:yaml.org,2002:null")
+                return std::unexpected(error_info{error_code::invalid_value, "invalid explicit YAML null"});
             if (!string_scalar) {
                 const bool implicit = tag.empty() || tag.starts_with('!') || tag_consumed;
                 if (tag == "tag:yaml.org,2002:bool"
@@ -339,8 +372,8 @@ read(T& value, fy_node* node, const deserialization_options& opts, F& formatter,
             traits::set_monostate(value);
             return {};
         }
-        std::expected<void, std::string> status  = std::unexpected("no variant alternative matched");
-        auto                             attempt = [&]<std::size_t I>(bool strict) {
+        result_t<> status  = std::unexpected(error_info{error_code::type_mismatch, "no variant alternative matched"});
+        auto       attempt = [&]<std::size_t I>(bool strict) {
             using Alternative = std::variant_alternative_t<I, V>;
             if (status) return;
             if (null_value && !null_variant_alternative<Alternative>()) return;
@@ -368,26 +401,26 @@ read(T& value, fy_node* node, const deserialization_options& opts, F& formatter,
         return status;
     } else if constexpr (std::same_as<V, std::nullptr_t> || std::same_as<V, std::monostate>) {
         auto text = scalar(node);
-        if (!text) return std::unexpected(text.error());
-        if (!is_null(node, *text)) return std::unexpected("expected YAML null");
+        if (!text) return std::unexpected(error_info{error_code::type_mismatch, text.error()});
+        if (!is_null(node, *text)) return std::unexpected(error_info{error_code::type_mismatch, "expected YAML null"});
         if constexpr (std::same_as<V, std::nullptr_t>) value = nullptr;
         else value = {};
         return {};
     } else if constexpr (std::same_as<V, std::string>) {
         auto text = scalar(node);
-        if (!text) return std::unexpected(text.error());
+        if (!text) return std::unexpected(error_info{error_code::type_mismatch, text.error()});
         value.assign(*text);
         return {};
     } else if constexpr (std::same_as<V, bool>) {
         auto text = scalar(node);
-        if (!text) return std::unexpected(text.error());
+        if (!text) return std::unexpected(error_info{error_code::type_mismatch, text.error()});
         if (*text == "true" || *text == "True" || *text == "TRUE") value = true;
         else if (*text == "false" || *text == "False" || *text == "FALSE") value = false;
-        else return std::unexpected("expected a YAML boolean");
+        else return std::unexpected(error_info{error_code::type_mismatch, "expected a YAML boolean"});
         return {};
     } else if constexpr (std::is_arithmetic_v<V>) {
         auto text = scalar(node);
-        if (!text) return std::unexpected(text.error());
+        if (!text) return std::unexpected(error_info{error_code::type_mismatch, text.error()});
         if constexpr (std::is_floating_point_v<V>) {
             auto digits = *text;
             if (!digits.empty() && (digits.front() == '+' || digits.front() == '-')) digits.remove_prefix(1);
@@ -414,14 +447,15 @@ read(T& value, fy_node* node, const deserialization_options& opts, F& formatter,
         return {};
     } else if constexpr (std::is_enum_v<V>) {
         auto text = scalar(node);
-        if (!text) return std::unexpected(text.error());
+        if (!text) return std::unexpected(error_info{error_code::type_mismatch, text.error()});
         auto result = string_utils::str_to_enum<V, true>(*text, opts.enum_cast_case_sensitive);
-        if (!result) return std::unexpected("invalid YAML enum value");
+        if (!result) return std::unexpected(error_info{error_code::invalid_value, "invalid YAML enum value"});
         value = *result;
         return {};
     } else if constexpr (extended::sequence<V>) {
-        if (fy_node_get_type(node) != FYNT_SEQUENCE) return std::unexpected("expected a YAML sequence");
+        if (fy_node_get_type(node) != FYNT_SEQUENCE) return std::unexpected(error_info{error_code::type_mismatch, "expected a YAML sequence"});
         V           candidate = extended::empty_like(value);
+        auto        cursor    = extended::sequence_cursor(candidate);
         void*       iter      = nullptr;
         auto        existing  = value.begin();
         std::size_t index{};
@@ -429,19 +463,33 @@ read(T& value, fy_node* node, const deserialization_options& opts, F& formatter,
             typename V::value_type element{};
             if (existing != value.end()) element = *existing++;
             if (auto result = read(element, item, opts, formatter); !result)
-                return std::unexpected("sequence item " + std::to_string(index) + ": " + result.error());
-            extended::append(candidate, std::move(element));
+                return std::unexpected(reflection::detail::at_index(std::move(result.error()), index));
+            extended::append(candidate, cursor, std::move(element));
+            ++index;
+        }
+        value = std::move(candidate);
+        return {};
+    } else if constexpr (traits::valarray_traits<V>::value) {
+        if (fy_node_get_type(node) != FYNT_SEQUENCE) return std::unexpected(error_info{error_code::type_mismatch, "expected a YAML sequence"});
+        V candidate{};
+        candidate.resize(fy_node_sequence_item_count(node));
+        void*       iter = nullptr;
+        std::size_t index{};
+        while (auto* item = fy_node_sequence_iterate(node, &iter)) {
+            // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access) -- the node item count sized the candidate.
+            if (auto result = read(candidate[index], item, opts, formatter); !result)
+                return std::unexpected(reflection::detail::at_index(std::move(result.error()), index));
             ++index;
         }
         value = std::move(candidate);
         return {};
     } else if constexpr (traits::sequence_traits<V>::value || traits::vector_bool_traits<V>::value || traits::tuple_traits<V>::value) {
-        if (fy_node_get_type(node) != FYNT_SEQUENCE) return std::unexpected("expected a YAML sequence");
+        if (fy_node_get_type(node) != FYNT_SEQUENCE) return std::unexpected(error_info{error_code::type_mismatch, "expected a YAML sequence"});
         V           candidate = value;
         void*       iter      = nullptr;
         std::size_t index     = 0;
         while (auto* item = fy_node_sequence_iterate(node, &iter)) {
-            std::expected<void, std::string> result;
+            result_t<> result;
             if constexpr (traits::vector_bool_traits<V>::value) {
                 bool element{};
                 result = read(element, item, opts, formatter);
@@ -452,85 +500,121 @@ read(T& value, fy_node* node, const deserialization_options& opts, F& formatter,
             } else if constexpr (traits::sequence_traits<V>::value) {
                 if constexpr (traits::sequence_traits<V>::dynamic) {
                     if (index == candidate.size()) candidate.emplace_back();
-                } else if (index >= candidate.size()) return std::unexpected("YAML sequence is too long");
+                } else if (index >= candidate.size()) return std::unexpected(error_info{error_code::invalid_value, "YAML sequence is too long"});
                 // The candidate was grown above, or its fixed size was checked.
                 // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
                 result = read(candidate[index], item, opts, formatter);
             } else {
-                if (index >= std::tuple_size_v<V>) return std::unexpected("YAML sequence is too long");
+                if (index >= std::tuple_size_v<V>) return std::unexpected(error_info{error_code::invalid_value, "YAML sequence is too long"});
                 [&]<std::size_t... I>(std::index_sequence<I...>) {
                     ((index == I ? static_cast<void>(result = read(std::get<I>(candidate), item, opts, formatter)) : void()), ...);
                 }(std::make_index_sequence<std::tuple_size_v<V>>{});
             }
-            if (!result) return result;
+            if (!result) return std::unexpected(reflection::detail::at_index(std::move(result.error()), index));
             ++index;
         }
         if constexpr (traits::vector_bool_traits<V>::value || (traits::sequence_traits<V>::value && requires { candidate.resize(index); }))
             candidate.resize(index);
         else if constexpr (traits::sequence_traits<V>::value) {
-            if (index != candidate.size()) return std::unexpected("YAML sequence is too short");
-        } else if (index != std::tuple_size_v<V>) return std::unexpected("YAML sequence is too short");
+            if (index != candidate.size()) return std::unexpected(error_info{error_code::invalid_value, "YAML sequence is too short"});
+        } else if (index != std::tuple_size_v<V>) return std::unexpected(error_info{error_code::invalid_value, "YAML sequence is too short"});
         value = std::move(candidate);
         return {};
     } else if constexpr (extended::associative<V> || (std::is_aggregate_v<V> && std::is_class_v<V>)) {
-        if (fy_node_get_type(node) != FYNT_MAPPING) return std::unexpected("expected a YAML mapping");
+        if (fy_node_get_type(node) != FYNT_MAPPING) return std::unexpected(error_info{error_code::type_mismatch, "expected a YAML mapping"});
         std::unordered_set<std::string> seen;
         std::unordered_set<std::string> present;
         void*                           iter  = nullptr;
         bool                            first = true;
         auto                            names = [&] {
-            if constexpr (extended::associative<V>) return std::expected<std::array<std::string, 0>, std::string>(std::array<std::string, 0>{});
+            if constexpr (extended::associative<V>) return result_t<std::array<std::string, 0>>(std::array<std::string, 0>{});
             else {
-                constexpr auto count = aggregate::count<V>();
-                return traits::formatted_field_names<V>(formatter, std::make_index_sequence<count>{});
+                constexpr auto count  = aggregate::count<V>();
+                auto           result = traits::formatted_field_names<V>(formatter, std::make_index_sequence<count>{});
+                if (!result) return result_t<std::array<std::string, count>>(std::unexpected(error_info{error_code::invalid_value, result.error()}));
+                return result_t<std::array<std::string, count>>(*result);
             }
         }();
         if (!names) return std::unexpected(names.error());
         std::optional<V> staged{};
         if constexpr (extended::associative<V>) { staged.emplace(extended::empty_like(value)); }
-        std::expected<void, std::string> errors;
+        std::vector<fy_node*> raw_keys;
+        result_t<>            errors;
         while (auto* pair = fy_node_mapping_iterate(node, &iter)) {
-            const bool first_pair = first;
-            first                 = false;
-            void*      next_iter  = iter;
-            const bool last_pair  = !fy_node_mapping_iterate(node, &next_iter);
-            auto*      key        = fy_node_pair_key(pair);
-            const auto key_tag    = node_tag(key);
-            if (!key_tag.empty() && key_tag != "!" && key_tag != "tag:yaml.org,2002:str") return std::unexpected("YAML mapping key must be a string");
-            auto name = scalar(key);
-            if (!name) return std::unexpected(name.error());
-            if (!seen.emplace(*name).second) return std::unexpected("duplicate YAML mapping key");
-            auto* child        = fy_node_pair_value(pair);
-            bool  null_value   = false;
-            bool  invalid_null = false;
+            const bool first_pair   = first;
+            first                   = false;
+            void*      next_iter    = iter;
+            const bool last_pair    = !fy_node_mapping_iterate(node, &next_iter);
+            auto*      key          = fy_node_pair_key(pair);
+            auto*      child        = fy_node_pair_value(pair);
+            bool       null_value   = false;
+            bool       invalid_null = false;
             if (child && fy_node_get_type(child) == FYNT_SCALAR) {
                 auto text = scalar(child);
-                if (!text) return std::unexpected(text.error());
+                if (!text) return std::unexpected(error_info{error_code::invalid_value, text.error()});
                 null_value   = is_null(child, *text);
                 invalid_null = !null_value && node_tag(child) == "tag:yaml.org,2002:null";
             }
             if constexpr (extended::associative<V>) {
-                if (invalid_null) return std::unexpected("invalid explicit YAML null");
+                for (auto* previous : raw_keys)
+                    if (same_key(previous, key)) return std::unexpected(error_info{error_code::duplicate_key, "duplicate YAML mapping key"});
+                raw_keys.push_back(key);
+                using Key      = typename V::key_type;
+                auto converted = [&]() -> result_t<Key> {
+                    if constexpr (has_custom<Key>) {
+                        using Representation = extended::representation_t<serializer, Key>;
+                        Representation representation{};
+                        if (auto result = read(representation, key, opts, formatter); !result) return std::unexpected(result.error());
+                        auto value = extended::from_representation<serializer, Key>(representation);
+                        if (!value) return std::unexpected(error_info{error_code::conversion_error, "custom YAML key conversion failed"});
+                        return std::move(*value);
+                    } else if constexpr (extended::string_convertible<Key>) {
+                        std::string representation;
+                        if (auto result = read(representation, key, opts, formatter); !result) return std::unexpected(result.error());
+                        if constexpr (std::is_constructible_v<Key, std::string>) return Key(std::move(representation));
+                        else {
+                            Key value{};
+                            value = std::move(representation);
+                            return value;
+                        }
+                    } else if constexpr (std::default_initializable<Key>) {
+                        Key value{};
+                        if (auto result = read(value, key, opts, formatter); !result) return std::unexpected(result.error());
+                        return value;
+                    } else
+                        return std::unexpected(
+                            error_info{error_code::unsupported_type, "YAML mapping key type is not default constructible or custom-convertible"}
+                        );
+                }();
+                auto              key_name = scalar(key);
+                const std::string key_path = key_name ? std::string(*key_name) : std::string{};
+                if (!converted) return std::unexpected(reflection::detail::at_path(std::move(converted.error()), key_path));
+                if (invalid_null)
+                    return std::unexpected(
+                        reflection::detail::at_path(error_info{error_code::invalid_value, "invalid explicit YAML null"}, key_path)
+                    );
                 if (null_value && !has_custom<typename V::mapped_type> && !traits::variant_traits<typename V::mapped_type>::has_monostate) continue;
-                if constexpr (traits::map_traits<V>::value) {
-                    auto [it, inserted] = staged->try_emplace(std::string(*name));
-                    if (!inserted) return std::unexpected("duplicate YAML mapping key");
-                    if (auto result = read(it->second, child, opts, formatter); !result) return result;
-                    read_key_comments(it->second, key, child, nullptr, last_pair ? node : nullptr, false, opts.ignore_comments);
-                } else {
-                    auto converted = extended::key_from_string<serializer, typename V::key_type>(*name, opts.enum_cast_case_sensitive);
-                    if (!converted) return std::unexpected("invalid YAML mapping key: " + std::string(*name));
-                    auto [it, inserted] = staged->emplace(std::move(*converted), typename V::mapped_type{});
-                    if (!inserted) return std::unexpected("duplicate YAML mapping key");
-                    if (auto result = read(it->second, child, opts, formatter); !result) return result;
-                    read_key_comments(it->second, key, child, nullptr, last_pair ? node : nullptr, false, opts.ignore_comments);
-                }
+                auto [it, inserted] = staged->emplace(std::move(*converted), typename V::mapped_type{});
+                if (!inserted)
+                    return std::unexpected(
+                        reflection::detail::at_path(error_info{error_code::duplicate_key, "duplicate converted YAML mapping key"}, key_path)
+                    );
+                if (auto result = read(it->second, child, opts, formatter); !result)
+                    return std::unexpected(reflection::detail::at_path(std::move(result.error()), key_path));
+                read_key_comments(it->second, key, child, nullptr, last_pair ? node : nullptr, false, opts.ignore_comments);
             } else {
+                const auto key_tag = node_tag(key);
+                if (!key_tag.empty() && key_tag != "!" && key_tag != "tag:yaml.org,2002:str")
+                    return std::unexpected(error_info{error_code::type_mismatch, "YAML aggregate field name must be a string"});
+                auto name = scalar(key);
+                if (!name) return std::unexpected(error_info{error_code::type_mismatch, name.error()});
+                if (!seen.emplace(*name).second)
+                    return std::unexpected(reflection::detail::at_path(error_info{error_code::duplicate_key, "duplicate YAML mapping key"}, *name));
                 constexpr auto count = aggregate::count<V>();
                 static_assert(traits::unique_field_names<V>(std::make_index_sequence<count>{}), "YAML fields must have distinct names");
-                auto                             fields  = aggregate::fields(value);
-                bool                             matched = false;
-                std::expected<void, std::string> result;
+                auto       fields  = aggregate::fields(value);
+                bool       matched = false;
+                result_t<> result;
                 [&]<std::size_t... I>(std::index_sequence<I...>) {
                     (
                         [&] {
@@ -539,7 +623,7 @@ read(T& value, fy_node* node, const deserialization_options& opts, F& formatter,
                             auto& field = *aggregate::pointer_at<I>(fields);
                             using Field = std::remove_cvref_t<decltype(field)>;
                             if (!null_value || accepts_absent<decltype(field)>() || has_custom<Field>) present.emplace(*name);
-                            if (invalid_null) result = std::unexpected("invalid explicit YAML null");
+                            if (invalid_null) result = std::unexpected(error_info{error_code::invalid_value, "invalid explicit YAML null"});
                             else if (null_value) {
                                 if constexpr (has_custom<Field>) result = read(field, child, opts, formatter);
                                 else reset_absent(field);
@@ -568,9 +652,14 @@ read(T& value, fy_node* node, const deserialization_options& opts, F& formatter,
                         }(),
                         ...);
                 }(std::make_index_sequence<count>{});
-                if (!matched && opts.check_unknown_fields) traits::append_error(errors, "unknown YAML field: " + std::string(*name));
-                if (!matched && invalid_null) traits::append_error(errors, "invalid explicit YAML null in field: " + std::string(*name));
-                if (!result) traits::append_error(errors, "field '" + std::string(*name) + "': " + result.error());
+                if (!matched && opts.check_unknown_fields)
+                    traits::append_error(errors, reflection::detail::at_path(error_info{error_code::unknown_field, "unknown YAML field"}, *name));
+                if (!matched && invalid_null)
+                    traits::append_error(
+                        errors,
+                        reflection::detail::at_path(error_info{error_code::invalid_value, "invalid explicit YAML null"}, *name)
+                    );
+                if (!result) traits::append_error(errors, reflection::detail::at_path(std::move(result.error()), *name));
             }
         }
         if constexpr (!extended::associative<V>) {
@@ -580,7 +669,14 @@ read(T& value, fy_node* node, const deserialization_options& opts, F& formatter,
                 (([&] {
                      if (present.contains(std::get<I>(*names))) return;
                      if constexpr (accepts_absent<decltype(*aggregate::pointer_at<I>(fields))>()) reset_absent(*aggregate::pointer_at<I>(fields));
-                     else if (opts.check_missing_fields) traits::append_error(errors, "missing field: " + std::get<I>(*names));
+                     else if (opts.check_missing_fields)
+                         traits::append_error(
+                             errors,
+                             reflection::detail::at_path(
+                                 error_info{error_code::missing_field, "missing field: " + std::get<I>(*names)},
+                                 std::get<I>(*names)
+                             )
+                         );
                  }()),
                  ...);
             }(std::make_index_sequence<count>{});
@@ -592,24 +688,29 @@ read(T& value, fy_node* node, const deserialization_options& opts, F& formatter,
 }
 
 template <typename T, typename F>
-[[nodiscard]] std::expected<void, std::string>
-deserialize_document(T& value, std::string_view input, const deserialization_options& opts, F& formatter) {
-    if (!valid_utf8(input)) return std::unexpected("YAML input contains invalid UTF-8");
+[[nodiscard]] result_t<void> deserialize_document(T& value, std::string_view input, const deserialization_options& opts, F& formatter) {
+    if (!valid_utf8(input)) return std::unexpected(error_info{error_code::invalid_value, "YAML input contains invalid UTF-8"});
     fy_parse_cfg config{};
-    config.flags = static_cast<fy_parse_cfg_flags>(FYPCF_QUIET | FYPCF_PARSE_COMMENTS | FYPCF_KEEP_STYLE);
+    config.flags = static_cast<fy_parse_cfg_flags>(FYPCF_QUIET | FYPCF_PARSE_COMMENTS | FYPCF_KEEP_STYLE | FYPCF_ALLOW_DUPLICATE_KEYS);
     std::unique_ptr<fy_parser, decltype(&fy_parser_destroy)> parser(fy_parser_create(&config), fy_parser_destroy);
-    if (!parser) return std::unexpected("cannot create YAML parser");
-    if (fy_parser_set_string(parser.get(), input.data(), input.size())) return std::unexpected("cannot set YAML input");
+    if (!parser) return std::unexpected(error_info{error_code::parse_error, "cannot create YAML parser"});
+    if (fy_parser_set_string(parser.get(), input.data(), input.size()))
+        return std::unexpected(error_info{error_code::parse_error, "cannot set YAML input"});
     auto                                            destroy = [&](fy_document* document) { fy_parse_document_destroy(parser.get(), document); };
     std::unique_ptr<fy_document, decltype(destroy)> document(fy_parse_load_document(parser.get()), destroy);
-    if (!document) return std::unexpected("invalid or empty YAML document");
+    if (!document) return std::unexpected(error_info{error_code::parse_error, "invalid or empty YAML document"});
+    if (auto keys = validate_mapping_keys(fy_document_root(document.get())); !keys)
+        return std::unexpected(error_info{error_code::duplicate_key, keys.error()});
     if (!opts.ignore_comments)
-        if (auto result = preserve_alias_comments(fy_document_root(document.get()), input); !result) return result;
-    if (fy_document_resolve(document.get())) return std::unexpected("cannot resolve YAML aliases or merge keys");
-    if (auto result = read(value, fy_document_root(document.get()), opts, formatter); !result) return result;
+        if (auto result = preserve_alias_comments(fy_document_root(document.get()), input); !result)
+            return std::unexpected(error_info{error_code::comment_merge_error, result.error()});
+    if (needs_document_resolution(fy_document_root(document.get())) && fy_document_resolve(document.get()))
+        return std::unexpected(error_info{error_code::parse_error, "cannot resolve YAML aliases or merge keys"});
+    if (auto result = read(value, fy_document_root(document.get()), opts, formatter); !result)
+        return std::unexpected(reflection::detail::with_fallback_code(result.error(), error_code::conversion_error));
     std::unique_ptr<fy_document, decltype(destroy)> extra(fy_parse_load_document(parser.get()), destroy);
-    if (extra) return std::unexpected("multiple YAML documents are not supported");
-    if (fy_parser_get_stream_error(parser.get())) return std::unexpected("invalid trailing YAML content");
+    if (extra) return std::unexpected(error_info{error_code::parse_error, "multiple YAML documents are not supported"});
+    if (fy_parser_get_stream_error(parser.get())) return std::unexpected(error_info{error_code::parse_error, "invalid trailing YAML content"});
     return {};
 }
 

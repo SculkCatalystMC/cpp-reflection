@@ -109,9 +109,11 @@ concept associative = requires(T& value) {
     value.begin();
     value.end();
     value.clear();
-} && (requires(T& value, typename T::key_type key) { value.try_emplace(std::move(key)); }
+} && (requires(T& value, typename T::key_type key) {
+          { value.try_emplace(std::move(key)).second } -> std::convertible_to<bool>;
+      }
       || requires(T& value, typename T::key_type key, typename T::mapped_type mapped) {
-             value.emplace(std::move(key), std::move(mapped));
+             { value.emplace(std::move(key), std::move(mapped)).second } -> std::convertible_to<bool>;
          });
 template <typename T>
 concept mutable_sequence = !associative<T> && requires(T& value, typename T::value_type item) {
@@ -119,16 +121,46 @@ concept mutable_sequence = !associative<T> && requires(T& value, typename T::val
     value.end();
     value.clear();
 } && (requires(T& value, typename T::value_type item) { value.push_back(std::move(item)); }
-      || requires(T& value, typename T::value_type item) { value.insert(std::move(item)); });
+      || requires(T& value, typename T::value_type item) { value.insert(std::move(item)); }
+      || requires(T& value, typename T::value_type item) { value.insert_after(value.before_begin(), std::move(item)); });
 
 template <typename T>
-concept string_convertible =
-    std::is_constructible_v<std::string, const T&> && std::is_assignable_v<T&, std::string> && !std::same_as<T, std::string_view>;
+T empty_like(const T& value) {
+    if constexpr (requires { T(value.key_comp(), value.get_allocator()); }) return T(value.key_comp(), value.get_allocator());
+    else if constexpr (requires { T(0, value.hash_function(), value.key_eq(), value.get_allocator()); })
+        return T(0, value.hash_function(), value.key_eq(), value.get_allocator());
+    else if constexpr (requires { T(value.get_allocator()); }) return T(value.get_allocator());
+    else if constexpr (std::default_initializable<T>) return T{};
+    else {
+        T result = value;
+        result.clear();
+        return result;
+    }
+}
+
+template <typename T>
+auto sequence_cursor(T& value) {
+    if constexpr (requires { value.before_begin(); }) return value.before_begin();
+    else return value.end();
+}
+
+template <typename T, typename Cursor>
+void append_sequence(T& value, Cursor& cursor, typename T::value_type element) {
+    if constexpr (requires { value.insert_after(cursor, std::move(element)); }) cursor = value.insert_after(cursor, std::move(element));
+    else if constexpr (requires { value.push_back(std::move(element)); }) value.push_back(std::move(element));
+    else value.insert(std::move(element));
+}
+
+template <typename T>
+concept string_convertible = std::is_constructible_v<std::string, const T&>
+                          && (std::is_constructible_v<T, std::string> || (std::default_initializable<T> && std::is_assignable_v<T&, std::string>))
+                          && !std::same_as<T, std::string_view>;
 
 template <typename T>
 std::expected<std::string, std::string> key_to_string(const T& key) {
-    if constexpr (string_convertible<T>) return std::string(key);
-    else if constexpr (custom_string<T>) return serializer<T>::to_string(key);
+    static_assert(custom_count<T> <= 1, "JSON serializer must define at most one conversion pair");
+    if constexpr (custom_string<T>) return serializer<T>::to_string(key);
+    else if constexpr (string_convertible<T>) return std::string(key);
     else if constexpr (std::same_as<T, bool>) return std::string(key ? "true" : "false");
     else if constexpr (std::is_arithmetic_v<T>) {
         if constexpr (std::is_floating_point_v<T>) {
@@ -151,12 +183,16 @@ std::expected<std::string, std::string> key_to_string(const T& key) {
 
 template <typename T>
 std::optional<T> string_to_key(std::string_view text, bool case_sensitive) {
-    if constexpr (string_convertible<T>) {
-        T value{};
-        value = std::string(text);
-        return value;
-    } else if constexpr (custom_string<T>) return serializer<T>::from_string(text);
-    else if constexpr (std::same_as<T, bool>) {
+    static_assert(custom_count<T> <= 1, "JSON serializer must define at most one conversion pair");
+    if constexpr (custom_string<T>) return serializer<T>::from_string(text);
+    else if constexpr (string_convertible<T>) {
+        if constexpr (std::is_constructible_v<T, std::string>) return T(std::string(text));
+        else {
+            T value{};
+            value = std::string(text);
+            return value;
+        }
+    } else if constexpr (std::same_as<T, bool>) {
         if (text == "true") return true;
         if (text == "false") return false;
         return std::nullopt;

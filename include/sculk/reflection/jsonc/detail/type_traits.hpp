@@ -176,44 +176,34 @@ constexpr bool is_string_convertible_v =
     std::is_constructible_v<std::string, const T&> && std::is_assignable_v<T&, std::string> && !std::same_as<T, std::string_view>;
 
 template <typename T, bool O, bool A>
-constexpr bool is_boolean_type_v = is_boolean_serializable_v<T> && !is_signed_serializable_v<T> && !is_unsigned_serializable_v<T>
-                                && !is_float_serializable_v<T> && !is_string_serializable_v<T> && !is_object_serializable_v<T, O, A>
-                                && !is_array_serializable_v<T, O, A> && !is_high_precision_serializable_v<T>;
+constexpr int serializer_conversion_count_v =
+    int(is_boolean_serializable_v<T>) + int(is_signed_serializable_v<T>) + int(is_unsigned_serializable_v<T>) + int(is_float_serializable_v<T>)
+    + int(is_string_serializable_v<T>) + int(is_object_serializable_v<T, O, A>) + int(is_array_serializable_v<T, O, A>)
+    + int(is_high_precision_serializable_v<T>);
 
 template <typename T, bool O, bool A>
-constexpr bool is_signed_type_v = is_signed_serializable_v<T> && !is_boolean_serializable_v<T> && !is_unsigned_serializable_v<T>
-                               && !is_float_serializable_v<T> && !is_string_serializable_v<T> && !is_object_serializable_v<T, O, A>
-                               && !is_array_serializable_v<T, O, A> && !is_high_precision_serializable_v<T>;
+constexpr bool is_boolean_type_v = is_boolean_serializable_v<T> && serializer_conversion_count_v<T, O, A> == 1;
 
 template <typename T, bool O, bool A>
-constexpr bool is_unsigned_type_v = is_unsigned_serializable_v<T> && !is_boolean_serializable_v<T> && !is_signed_serializable_v<T>
-                                 && !is_float_serializable_v<T> && !is_string_serializable_v<T> && !is_object_serializable_v<T, O, A>
-                                 && !is_array_serializable_v<T, O, A> && !is_high_precision_serializable_v<T>;
+constexpr bool is_signed_type_v = is_signed_serializable_v<T> && serializer_conversion_count_v<T, O, A> == 1;
 
 template <typename T, bool O, bool A>
-constexpr bool is_float_type_v = is_float_serializable_v<T> && !is_boolean_serializable_v<T> && !is_signed_serializable_v<T>
-                              && !is_unsigned_serializable_v<T> && !is_string_serializable_v<T> && !is_object_serializable_v<T, O, A>
-                              && !is_array_serializable_v<T, O, A> && !is_high_precision_serializable_v<T>;
+constexpr bool is_unsigned_type_v = is_unsigned_serializable_v<T> && serializer_conversion_count_v<T, O, A> == 1;
 
 template <typename T, bool O, bool A>
-constexpr bool is_string_type_v =
-    is_string_serializable_v<T> && !is_boolean_serializable_v<T> && !is_signed_serializable_v<T> && !is_unsigned_serializable_v<T>
-    && !is_float_serializable_v<T> && !is_object_serializable_v<T, O, A> && !is_array_serializable_v<T, O, A> && !is_high_precision_serializable_v<T>;
+constexpr bool is_float_type_v = is_float_serializable_v<T> && serializer_conversion_count_v<T, O, A> == 1;
 
 template <typename T, bool O, bool A>
-constexpr bool is_object_type_v =
-    is_object_serializable_v<T, O, A> && !is_boolean_serializable_v<T> && !is_signed_serializable_v<T> && !is_unsigned_serializable_v<T>
-    && !is_float_serializable_v<T> && !is_string_serializable_v<T> && !is_array_serializable_v<T, O, A> && !is_high_precision_serializable_v<T>;
+constexpr bool is_string_type_v = is_string_serializable_v<T> && serializer_conversion_count_v<T, O, A> == 1;
 
 template <typename T, bool O, bool A>
-constexpr bool is_array_type_v =
-    is_array_serializable_v<T, O, A> && !is_boolean_serializable_v<T> && !is_signed_serializable_v<T> && !is_unsigned_serializable_v<T>
-    && !is_float_serializable_v<T> && !is_string_serializable_v<T> && !is_object_serializable_v<T, O, A> && !is_high_precision_serializable_v<T>;
+constexpr bool is_object_type_v = is_object_serializable_v<T, O, A> && serializer_conversion_count_v<T, O, A> == 1;
 
 template <typename T, bool O, bool A>
-constexpr bool is_high_precision_type_v =
-    is_high_precision_serializable_v<T> && !is_boolean_serializable_v<T> && !is_signed_serializable_v<T> && !is_unsigned_serializable_v<T>
-    && !is_float_serializable_v<T> && !is_string_serializable_v<T> && !is_object_serializable_v<T, O, A> && !is_array_serializable_v<T, O, A>;
+constexpr bool is_array_type_v = is_array_serializable_v<T, O, A> && serializer_conversion_count_v<T, O, A> == 1;
+
+template <typename T, bool O, bool A>
+constexpr bool is_high_precision_type_v = is_high_precision_serializable_v<T> && serializer_conversion_count_v<T, O, A> == 1;
 
 template <typename T, bool O, bool A>
 constexpr bool is_jsonc_type_v = std::convertible_to<std::remove_cvref_t<T>, jsonc::detail::basic_jsonc<O, A>>;
@@ -245,9 +235,6 @@ constexpr bool is_key_formatter_v = requires(F f, std::string_view sv) {
 } || requires(F f, std::string_view sv) {
     { f(sv) } -> std::convertible_to<std::string_view>;
 };
-
-template <typename F>
-constexpr bool is_error_handler_v = reflection::detail::adapters::error_handler<F>;
 
 } // namespace jsonc::traits
 

@@ -7,14 +7,14 @@
 
 #pragma once
 
-#include <cstdint>
-
 namespace sculk::reflection::properties {
 
 /** @brief Settings for properties output. */
 struct serialization_options {
     /// Omit comments.
     bool ignore_comments = false;
+    /// Preserve comments from the existing file when saving.
+    bool keep_extra_comments = true;
     /// Prefer enum names to numeric values.
     bool enum_cast_prefer_string = true;
 };
@@ -29,20 +29,6 @@ struct deserialization_options {
     bool check_missing_fields = false;
     /// Report unknown keys.
     bool check_unknown_fields = false;
-};
-
-/** @brief Settings for file loading and rewriting. */
-struct load_options {
-    /// When to rewrite the input file.
-    enum class policy : std::uint8_t { always_rewrite, rewrite_on_format, rewrite_on_error, never_rewrite };
-    /// Input settings.
-    deserialization_options deserialize{};
-    /// Output settings.
-    serialization_options serialize{};
-    /// Create a missing file when rewriting is enabled.
-    bool create_if_missing = true;
-    /// Rewrite policy.
-    policy rewrite_condition = policy::always_rewrite;
 };
 
 } // namespace sculk::reflection::properties

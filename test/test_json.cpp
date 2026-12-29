@@ -7,16 +7,27 @@
 
 #include "sculk/reflection/json/reflection.hpp"
 #include "tests.hpp"
+#include <algorithm>
 #include <deque>
 #include <filesystem>
+#include <forward_list>
 #include <functional>
 #include <iostream>
+#include <iterator>
 #include <limits>
 #include <list>
 #include <set>
+#include <type_traits>
+#include <utility>
+#include <valarray>
 
 namespace r = sculk::reflection;
 namespace j = sculk::reflection::json;
+
+static_assert(std::is_same_v<r::result_t<>, std::expected<void, r::error_info>>);
+static_assert(std::to_underlying(r::error_code::file_not_found) == 0x1001);
+static_assert(std::to_underlying(r::error_code::parse_error) == 0x2001);
+static_assert(std::to_underlying(r::error_code::comment_merge_error) == 0x4002);
 
 enum class JsonColor { red, blue };
 enum class JsonPermission : unsigned { read = 1, write = 2 };
@@ -86,6 +97,9 @@ struct JsonEscapedKey {
     r::renamed<int, "a\"b">        quoted{3};
     r::renamed<int, "line\nbreak"> newline{4};
 };
+struct JsonEscapedPath {
+    r::renamed<std::vector<int>, "a/b~c"> values;
+};
 struct JsonUnicodeKey {
     r::renamed<int, "key\xf0\x9f\x98\x80"> value{8};
 };
@@ -127,6 +141,21 @@ struct JsonOrderingKeys {
 struct JsonKey {
     std::string text{};
     auto        operator<=>(const JsonKey&) const = default;
+};
+struct JsonConvertibleKey {
+    std::string text{};
+    JsonConvertibleKey() = default;
+    explicit JsonConvertibleKey(std::string value) : text(std::move(value)) {}
+    explicit operator std::string() const { return text; }
+    auto     operator<=>(const JsonConvertibleKey&) const = default;
+};
+template <>
+struct j::serializer<JsonConvertibleKey> {
+    static std::string                       to_string(const JsonConvertibleKey& key) { return "custom:" + key.text; }
+    static std::optional<JsonConvertibleKey> from_string(std::string_view text) {
+        if (!text.starts_with("custom:")) return std::nullopt;
+        return JsonConvertibleKey{std::string(text.substr(7))};
+    }
 };
 template <>
 struct j::serializer<JsonKey> {
@@ -222,6 +251,28 @@ public:
 };
 
 int test_json() {
+    static_assert(!j::detail::associative<std::multimap<int, int>>);
+    auto forward_list  = j::parse<std::forward_list<int>>("[1,2,3]");
+    auto forward_json  = forward_list ? j::serialize(*forward_list) : std::expected<std::string, std::string>{std::unexpected("invalid")};
+    auto valarray      = j::parse<std::valarray<int>>("[1,2,3]");
+    auto valarray_json = valarray ? j::serialize(*valarray) : std::expected<std::string, std::string>{std::unexpected("invalid")};
+    std::valarray<int>       unchanged_valarray{8, 9};
+    const std::array<int, 3> expected_valarray{1, 2, 3};
+    const std::array<int, 2> expected_unchanged{8, 9};
+    if (!forward_list || *forward_list != std::forward_list<int>{1, 2, 3} || !forward_json || *forward_json != "[1,2,3]" || !valarray
+        || valarray->size() != expected_valarray.size() || !std::equal(std::begin(*valarray), std::end(*valarray), expected_valarray.begin())
+        || !valarray_json || *valarray_json != "[1,2,3]" || j::deserialize(unchanged_valarray, "[1,\"bad\"]")
+        || unchanged_valarray.size() != expected_unchanged.size()
+        || !std::equal(std::begin(unchanged_valarray), std::end(unchanged_valarray), expected_unchanged.begin()))
+        return 217;
+    std::map<JsonConvertibleKey, int> convertible_keys{
+        {JsonConvertibleKey{"name"}, 7}
+    };
+    auto convertible_json = j::serialize(convertible_keys);
+    auto convertible_read = convertible_json ? j::parse<decltype(convertible_keys)>(*convertible_json)
+                                             : std::expected<decltype(convertible_keys), std::string>{std::unexpected("invalid")};
+    if (!convertible_json || *convertible_json != R"({"custom:name":7})" || !convertible_read || *convertible_read != convertible_keys) return 218;
+
     JsonEmplaceMap custom_map{};
     custom_map.emplace(9, "old");
     if (!j::deserialize(custom_map, R"({"1":"one","2":"two"})")) return 215;
@@ -303,6 +354,10 @@ int test_json() {
     auto set      = j::parse<std::set<int>>("[3,1,3]");
     auto set_json = set ? j::serialize(*set) : std::expected<std::string, std::string>{std::unexpected("invalid")};
     if (!deque || *deque != std::deque<int>{3, 4} || !set_json || *set_json != "[1,3]") return 202;
+    std::string output = "previous value";
+    if (!j::serialize(*deque, output) || output != "[3,4]") return 214;
+    output = "previous value";
+    if (j::serialize(std::string(1, static_cast<char>(0xff)), output) || output != "previous value") return 215;
     std::map<JsonColor, int> colors{
         {JsonColor::red,             2},
         {static_cast<JsonColor>(77), 3}
@@ -329,17 +384,34 @@ int test_json() {
         return 206;
     JsonErrorAggregation errors;
     auto                 error_result = j::deserialize(errors, R"({"first":"bad","items":[1,"bad"],"last":99,"choice":null})");
-    if (error_result || error_result.error().find("first") == std::string::npos || error_result.error().find("items") == std::string::npos
-        || errors.first != 11 || errors.items != std::vector<int>{3, 4} || errors.last != 99
-        || !std::holds_alternative<std::monostate>(errors.choice))
+    if (error_result || error_result.error().message().find("first") == std::string::npos
+        || error_result.error().message().find("items") == std::string::npos || error_result.error().code() != r::error_code::conversion_error
+        || error_result.error().details().size() != 2 || error_result.error().details().front().code != r::error_code::type_mismatch
+        || error_result.error().details().front().path != "/first" || error_result.error().details().back().code != r::error_code::type_mismatch
+        || error_result.error().details().back().path != "/items/1" || errors.first != 11 || errors.items != std::vector<int>{3, 4}
+        || errors.last != 99 || !std::holds_alternative<std::monostate>(errors.choice))
         return 101;
     j::deserialization_options strict_errors;
     strict_errors.check_unknown_fields = true;
     auto strict_error_result           = j::deserialize(errors, R"({"first":"bad","unknown":1,"items":[1,"bad"],"last":101})", strict_errors);
-    if (strict_error_result || strict_error_result.error().find("first") == std::string::npos
-        || strict_error_result.error().find("unknown") == std::string::npos || strict_error_result.error().find("items") == std::string::npos
-        || errors.last != 101)
+    if (strict_error_result || strict_error_result.error().message().find("first") == std::string::npos
+        || strict_error_result.error().message().find("unknown") == std::string::npos
+        || strict_error_result.error().message().find("items") == std::string::npos || strict_error_result.error().details().empty()
+        || strict_error_result.error().details().back().code != r::error_code::unknown_field
+        || strict_error_result.error().details().back().path != "/unknown" || errors.last != 101)
         return 116;
+    j::deserialization_options strict_missing;
+    strict_missing.check_missing_fields = true;
+    strict_missing.check_unknown_fields = true;
+    auto strict_missing_result          = j::deserialize(errors, R"({"extra":1})", strict_missing);
+    if (strict_missing_result || strict_missing_result.error().code() != r::error_code::conversion_error
+        || strict_missing_result.error().details().size() != 4 || strict_missing_result.error().details().front().code != r::error_code::missing_field
+        || strict_missing_result.error().details().front().path != "/first"
+        || std::next(strict_missing_result.error().details().begin())->path != "/items"
+        || std::next(strict_missing_result.error().details().begin(), 2)->path != "/last"
+        || strict_missing_result.error().details().back().code != r::error_code::unknown_field
+        || strict_missing_result.error().details().back().path != "/extra")
+        return 118;
     if (!j::deserialize(errors, R"({"choice":2.5})") || !std::holds_alternative<double>(errors.choice)) return 102;
     if (!j::deserialize(errors, R"({"choice":2})") || !std::holds_alternative<int>(errors.choice)) return 103;
     if (!j::deserialize(errors, R"({"choice":"text"})") || !std::holds_alternative<std::string>(errors.choice)) return 104;
@@ -352,9 +424,17 @@ int test_json() {
     if (!kept_variant || kept_variant->find(R"("choice":null)") == std::string::npos) return 107;
     JsonNestedErrors nested_errors;
     auto             nested_result = j::deserialize(nested_errors, R"({"nested":{"first":"bad","second":8},"pair":[10,"bad"],"last":9})");
-    if (nested_result || nested_result.error().find("nested") == std::string::npos || nested_result.error().find("pair") == std::string::npos
+    if (nested_result || nested_result.error().message().find("nested") == std::string::npos
+        || nested_result.error().message().find("pair") == std::string::npos || nested_result.error().details().size() != 2
+        || nested_result.error().details().front().path != "/nested/first" || nested_result.error().details().back().path != "/pair/1"
         || nested_errors.nested.first != 1 || nested_errors.nested.second != 8 || nested_errors.pair != std::tuple{3, 4} || nested_errors.last != 9)
         return 108;
+    JsonEscapedPath escaped_path;
+    auto            escaped_path_result = j::deserialize(escaped_path, R"({"a/b~c":[1,"bad"]})");
+    if (escaped_path_result || escaped_path_result.error().details().size() != 1
+        || escaped_path_result.error().details().front().code != r::error_code::type_mismatch
+        || escaped_path_result.error().details().front().path != "/a~1b~0c/1")
+        return 117;
     using Mixed           = std::variant<std::string, double, int, bool, std::monostate>;
     auto integer_variant  = j::parse<Mixed>("3");
     auto floating_variant = j::parse<Mixed>("3.5");
@@ -386,7 +466,7 @@ int test_json() {
     JsonParent original{};
     auto       encoded = j::serialize(original);
     if (!encoded) {
-        std::cerr << encoded.error() << '\n';
+        std::cerr << encoded.error().message() << '\n';
         return 1;
     }
     if (*encoded != R"({"parent-id":42,"child":{"child-id":7},"color":0,"ratio":1.5})") return 2;
@@ -466,7 +546,7 @@ int test_json() {
     if (j::serialize(JsonFormattedChild{}, collision) || j::parse<JsonFormattedChild>("{}", collision)) return 66;
     auto decoded = j::parse<JsonParent>(*encoded);
     if (!decoded) {
-        std::cerr << decoded.error() << '\n';
+        std::cerr << decoded.error().message() << '\n';
         return 3;
     }
     if (*decoded->id != 42 || *decoded->child.id != 7 || decoded->color != JsonColor::red) return 4;
@@ -478,12 +558,12 @@ int test_json() {
     };
     auto encoded_data = j::serialize(data);
     if (!encoded_data) {
-        std::cerr << encoded_data.error() << '\n';
+        std::cerr << encoded_data.error().message() << '\n';
         return 6;
     }
     auto decoded_data = j::parse<JsonContainers>(*encoded_data);
     if (!decoded_data) {
-        std::cerr << decoded_data.error() << '\n';
+        std::cerr << decoded_data.error().message() << '\n';
         return 7;
     }
     const auto one         = decoded_data->entries.find("one");
@@ -515,12 +595,12 @@ int test_json() {
     };
     auto tuple_json = j::serialize(tuple);
     if (!tuple_json) {
-        std::cerr << tuple_json.error() << '\n';
+        std::cerr << tuple_json.error().message() << '\n';
         return 14;
     }
     auto tuple_read = j::parse<Tuple>(*tuple_json);
     if (!tuple_read) {
-        std::cerr << tuple_read.error() << '\n';
+        std::cerr << tuple_read.error().message() << '\n';
         return 15;
     }
     if (*std::get<0>(*tuple_read).id != 9 || std::get<1>(*tuple_read) != JsonColor::red || std::get<2>(*tuple_read) != std::get<2>(tuple)) return 16;
@@ -545,6 +625,10 @@ int test_json() {
     if (j::parse<std::vector<int>>("[999999999999999999999]") || j::parse<std::map<std::string, int>>(R"({"key":1,})")
         || j::parse<JsonParent>(R"({"unknown":1})", strict))
         return 23;
+    auto duplicate_map = j::parse<std::map<std::string, int>>(R"({"a":1,"a":2})");
+    if (duplicate_map || duplicate_map.error().details().size() != 1 || duplicate_map.error().details().front().code != r::error_code::duplicate_key
+        || duplicate_map.error().details().front().path != "/a")
+        return 119;
     std::unordered_map<std::string, std::vector<JsonChild>> mapping{
         {"x", {JsonChild{19}}}
     };
@@ -554,7 +638,7 @@ int test_json() {
     if (!map_result || !map_result->contains("x") || map_result->at("x").empty() || *map_result->at("x").front().id != 19) return 25;
     auto key_json = j::serialize(JsonEscapedKey{});
     if (!key_json) {
-        std::cerr << key_json.error() << '\n';
+        std::cerr << key_json.error().message() << '\n';
         return 26;
     }
     auto key_result = j::parse<JsonEscapedKey>(*key_json);
@@ -564,7 +648,7 @@ int test_json() {
     }
     auto escaped_name = j::parse<JsonParent>(R"({"parent-\u0069d":5})");
     if (!escaped_name) {
-        std::cerr << escaped_name.error() << '\n';
+        std::cerr << escaped_name.error().message() << '\n';
         return 28;
     }
     if (*escaped_name->id != 5) return 28;
@@ -581,7 +665,7 @@ int test_json() {
     if (std::filesystem::exists(path)) return 29;
     auto saved = j::save_file(data, path);
     if (!saved) {
-        std::cerr << saved.error() << '\n';
+        std::cerr << saved.error().message() << '\n';
         return 30;
     }
     JsonContainers  loaded{};
@@ -594,70 +678,44 @@ int test_json() {
     if (ec || !loaded_result || loaded.children.size() != 2 || *loaded.children.front().id != 11 || !sorted_saved || !sorted_file || !*sorted_file
         || !expected_sorted_file || **sorted_file != *expected_sorted_file)
         return 31;
-    j::load_options load_options;
-    load_options.serialize.indent = 2;
     JsonPolicies file_value;
-    if (!j::load_file(file_value, path, load_options)) return 61;
-    auto created                   = r::file_utils::read_file(path);
-    bool file_ok                   = created && *created && (**created).find('\n') != std::string::npos;
-    load_options.rewrite_condition = j::load_options::policy::never_rewrite;
-    file_value.number              = 99;
-    file_ok                        = file_ok && j::load_file(file_value, path, load_options).has_value() && file_value.number == 42;
-    auto unchanged                 = r::file_utils::read_file(path);
-    file_ok                        = file_ok && unchanged && *unchanged && created && *created && **unchanged == **created;
-    file_ok                        = file_ok && r::file_utils::write_file(path, "{").has_value();
-    std::string failed_input;
-    auto        invalid_read      = j::load_file(file_value, path, formatter, load_options, [&](std::string_view text) { failed_input = text; });
-    auto        preserved_invalid = r::file_utils::read_file(path);
-    file_ok = file_ok && !invalid_read && failed_input == "{" && preserved_invalid && *preserved_invalid && **preserved_invalid == "{";
-    std::string detailed_error, detailed_input;
-    bool        has_input        = false;
-    auto        detailed_handler = [&](std::string_view error, std::optional<std::string_view> input) {
-        detailed_error = error;
-        has_input      = input.has_value();
-        detailed_input = input ? std::string(*input) : std::string{};
-    };
-    auto detailed_read             = j::load_file(file_value, path, formatter, load_options, detailed_handler);
-    file_ok                        = file_ok && !detailed_read && detailed_error == detailed_read.error() && has_input && detailed_input == "{";
-    auto missing_read              = j::load_file(file_value, path / "missing", formatter, j::deserialization_options{}, detailed_handler);
-    file_ok                        = file_ok && !missing_read && detailed_error == missing_read.error() && !has_input;
-    auto write_error               = j::save_file(file_value, path / "child", formatter, j::serialization_options{}, detailed_handler);
-    file_ok                        = file_ok && !write_error && detailed_error == write_error.error() && !has_input;
-    double non_finite              = std::numeric_limits<double>::infinity();
-    auto   failing_rewrite_options = load_options;
-    failing_rewrite_options.rewrite_condition = j::load_options::policy::always_rewrite;
-    auto failing_rewrite                      = j::load_file(non_finite, path, formatter, failing_rewrite_options, detailed_handler);
-    file_ok         = file_ok && !failing_rewrite && detailed_error == failing_rewrite.error() && has_input && detailed_input == "{";
-    file_ok         = file_ok && r::file_utils::write_file(path, "").has_value();
-    auto empty_read = j::load_file(file_value, path, formatter, load_options, detailed_handler);
-    file_ok         = file_ok && !empty_read && detailed_error == empty_read.error() && has_input && detailed_input.empty();
-    file_ok         = file_ok && r::file_utils::write_file(path, "{").has_value();
-    failed_input.clear();
-    load_options.rewrite_condition = j::load_options::policy::rewrite_on_error;
-    auto invalid_load              = j::load_file(file_value, path, formatter, load_options, [&](std::string_view text) { failed_input = text; });
-    auto recovered                 = r::file_utils::read_file(path);
-    file_ok =
-        file_ok && !invalid_load && failed_input == "{" && recovered && *recovered && j::parse<JsonPolicies>(**recovered, formatter).has_value();
-    std::string save_error;
-    auto        invalid_save =
-        j::save_file(std::numeric_limits<double>::infinity(), path, formatter, j::serialization_options{}, [&](std::string_view error) {
-            save_error = error;
-        });
-    file_ok = file_ok && !invalid_save && save_error == invalid_save.error();
-    file_ok = file_ok && j::save_file(JsonFormatted{}, path, formatter).has_value();
+    auto         encoded_file = j::serialize(file_value);
+    if (!encoded_file || !r::file_utils::write_file(path, *encoded_file)) return 61;
+    auto original_file     = r::file_utils::read_file(path);
+    bool file_ok           = original_file && *original_file;
+    file_value.number      = 99;
+    file_ok                = file_ok && j::load_file(file_value, path).has_value() && file_value.number == 42;
+    auto unchanged         = r::file_utils::read_file(path);
+    file_ok                = file_ok && unchanged && *unchanged && original_file && *original_file && **unchanged == **original_file;
+    file_ok                = file_ok && r::file_utils::write_file(path, "{").has_value();
+    auto invalid_read      = j::load_file(file_value, path, formatter);
+    auto preserved_invalid = r::file_utils::read_file(path);
+    file_ok = file_ok && !invalid_read && invalid_read.error().code() == r::error_code::parse_error && preserved_invalid && *preserved_invalid
+           && **preserved_invalid == "{";
+    auto missing_read  = j::load_file(file_value, path / "missing", formatter);
+    file_ok            = file_ok && !missing_read && missing_read.error().code() == r::error_code::file_not_found;
+    auto write_error   = j::save_file(file_value, path / "child", formatter);
+    file_ok            = file_ok && !write_error && write_error.error().code() == r::error_code::file_write_failed;
+    double non_finite  = std::numeric_limits<double>::infinity();
+    auto   failed_save = j::save_file(non_finite, path, formatter);
+    file_ok = file_ok && !failed_save && failed_save.error().code() == r::error_code::serialization_error && !failed_save.error().message().empty();
+    file_ok = file_ok && r::file_utils::write_file(path, "").has_value();
+    auto empty_read = j::load_file(file_value, path, formatter);
+    file_ok         = file_ok && !empty_read && empty_read.error().code() == r::error_code::parse_error;
+    file_ok         = file_ok && r::file_utils::write_file(path, R"({"first":"bad","items":[1,"bad"],"last":99})").has_value();
+    auto                 before_conversion_failure = r::file_utils::read_file(path);
+    JsonErrorAggregation rewritten_value;
+    auto                 conversion_error         = j::load_file(rewritten_value, path);
+    auto                 after_conversion_failure = r::file_utils::read_file(path);
+    file_ok                                       = file_ok && !conversion_error && conversion_error.error().code() == r::error_code::conversion_error
+                                                 && conversion_error.error().message().find("first") != std::string::npos
+                                                 && conversion_error.error().message().find("items") != std::string::npos && before_conversion_failure && after_conversion_failure
+                                                 && *before_conversion_failure && *after_conversion_failure && **before_conversion_failure == **after_conversion_failure;
+    file_ok                                       = file_ok && j::save_file(JsonFormatted{}, path, formatter).has_value();
     JsonFormatted file_formatted;
     file_formatted.nested.clear();
     file_ok = file_ok && j::load_file(file_formatted, path, formatter).has_value() && file_formatted.nested.size() == 1
            && file_formatted.nested.front().item_count == 3;
-    file_ok = file_ok && r::file_utils::write_file(path, R"({"first":"bad","items":[1,"bad"],"last":99})").has_value();
-    JsonErrorAggregation rewritten_value;
-    auto                 conversion_error = j::load_file(rewritten_value, path, j::load_options{});
-    auto                 rewritten_text   = r::file_utils::read_file(path);
-    auto rewritten_data = rewritten_text && *rewritten_text ? j::parse<JsonErrorAggregation>(**rewritten_text)
-                                                            : std::expected<JsonErrorAggregation, std::string>(std::unexpected("read failed"));
-    file_ok             = file_ok && !conversion_error && conversion_error.error().find("first") != std::string::npos
-                       && conversion_error.error().find("items") != std::string::npos && rewritten_data && rewritten_data->first == 11
-                       && rewritten_data->items == std::vector<int>{3, 4} && rewritten_data->last == 99;
     std::filesystem::remove(path, ec);
     if (ec || !file_ok) return 62;
     auto flags      = j::serialize(static_cast<JsonPermission>(3));

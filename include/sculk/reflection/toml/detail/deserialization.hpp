@@ -7,6 +7,7 @@
 
 #pragma once
 
+#include "sculk/reflection/result.hpp"
 #include "sculk/reflection/toml/detail/common.hpp"
 
 namespace sculk::reflection::toml::detail {
@@ -32,7 +33,8 @@ bool matches_exact(const node& input) {
     else if constexpr (std::same_as<V, ::toml::local_datetime>) return input.is_local_datetime();
     else if constexpr (std::same_as<V, ::toml::offset_datetime>) return input.is_offset_datetime();
     else if constexpr (
-        traits::sequence_traits<V>::value || traits::vector_bool_traits<V>::value || traits::tuple_traits<V>::value || extended::sequence<V>
+        traits::sequence_traits<V>::value || traits::vector_bool_traits<V>::value || traits::tuple_traits<V>::value
+        || traits::valarray_traits<V>::value || extended::sequence<V>
     )
         return input.is_array();
     else if constexpr (extended::associative<V> || (std::is_aggregate_v<V> && std::is_class_v<V> && !std::same_as<V, std::monostate>))
@@ -71,7 +73,7 @@ void read_custom_comments(T& value, const node& input, const deserialization_opt
 }
 
 template <typename T, typename F>
-std::expected<void, std::string> read(T& value, const node& input, const deserialization_options& opts, F& formatter) {
+result_t<> read(T& value, const node& input, const deserialization_options& opts, F& formatter) {
     using V = std::remove_cvref_t<T>;
     if constexpr (
         (traits::renamed_traits<V>::value || annotated_traits<V>::value || ranged_traits<V>::value || dispatcher_traits<V>::value) && !has_custom<V>
@@ -87,7 +89,7 @@ std::expected<void, std::string> read(T& value, const node& input, const deseria
         }
         return result;
     } else if constexpr (has_custom<V> && extended::representation<serializer, V>().first == extended::conversion_kind::any_number) {
-        if (!input.is_integer() && !input.is_floating()) return std::unexpected("expected a TOML number");
+        if (!input.is_integer() && !input.is_floating()) return std::unexpected(error_info{error_code::type_mismatch, "expected a TOML number"});
         char                 buffer[128];
         std::to_chars_result formatted{};
         // The end pointer is one past the fixed-size buffer.
@@ -95,13 +97,13 @@ std::expected<void, std::string> read(T& value, const node& input, const deseria
         if (input.is_integer()) formatted = std::to_chars(buffer, buffer + sizeof(buffer), input.as_integer(std::nothrow));
         else {
             auto number = input.as_floating(std::nothrow);
-            if (!std::isfinite(number)) return std::unexpected("non-finite TOML number cannot use any_number");
+            if (!std::isfinite(number)) return std::unexpected(error_info{error_code::invalid_value, "non-finite TOML number cannot use any_number"});
             formatted = std::to_chars(buffer, buffer + sizeof(buffer), number, std::chars_format::general, std::numeric_limits<double>::max_digits10);
         }
         // NOLINTEND(cppcoreguidelines-pro-bounds-pointer-arithmetic)
-        if (formatted.ec != std::errc{}) return std::unexpected("cannot format TOML number");
+        if (formatted.ec != std::errc{}) return std::unexpected(error_info{error_code::conversion_error, "cannot format TOML number"});
         auto converted = serializer<V>::from_any_number(std::string_view(buffer, static_cast<std::size_t>(formatted.ptr - buffer)));
-        if (!converted) return std::unexpected("custom TOML conversion failed");
+        if (!converted) return std::unexpected(error_info{error_code::conversion_error, "custom TOML conversion failed"});
         value = std::move(*converted);
         if constexpr (annotated_traits<V>::value) read_custom_comments(value, input, opts);
         return {};
@@ -110,7 +112,7 @@ std::expected<void, std::string> read(T& value, const node& input, const deseria
         R representation{};
         if (auto result = read(representation, input, opts, formatter); !result) return result;
         auto converted = extended::from_representation<serializer, V>(representation);
-        if (!converted) return std::unexpected("custom TOML conversion failed");
+        if (!converted) return std::unexpected(error_info{error_code::conversion_error, "custom TOML conversion failed"});
         value = std::move(*converted);
         if constexpr (annotated_traits<V>::value) read_custom_comments(value, input, opts);
         return {};
@@ -121,8 +123,8 @@ std::expected<void, std::string> read(T& value, const node& input, const deseria
         value = std::move(candidate);
         return {};
     } else if constexpr (traits::variant_traits<V>::value) {
-        std::expected<void, std::string> result  = std::unexpected("no TOML variant alternative matched");
-        auto                             attempt = [&]<std::size_t I>(bool strict) {
+        result_t<> result  = std::unexpected(error_info{error_code::type_mismatch, "no TOML variant alternative matched"});
+        auto       attempt = [&]<std::size_t I>(bool strict) {
             using A = std::variant_alternative_t<I, V>;
             if (result) return;
             if (strict && !matches_exact<A>(input)) return;
@@ -138,89 +140,107 @@ std::expected<void, std::string> read(T& value, const node& input, const deseria
         }(std::make_index_sequence<std::variant_size_v<V>>{});
         return result;
     } else if constexpr (std::same_as<V, std::monostate> || std::same_as<V, std::nullptr_t>) {
-        return std::unexpected("TOML has no null value");
+        return std::unexpected(error_info{error_code::type_mismatch, "TOML has no null value"});
     } else if constexpr (std::same_as<V, bool>) {
-        if (!input.is_boolean()) return std::unexpected("expected TOML boolean");
+        if (!input.is_boolean()) return std::unexpected(error_info{error_code::type_mismatch, "expected TOML boolean"});
         value = input.as_boolean(std::nothrow);
         return {};
     } else if constexpr (std::same_as<V, std::string> || extended::string_convertible<V>) {
-        if (!input.is_string()) return std::unexpected("expected TOML string");
+        if (!input.is_string()) return std::unexpected(error_info{error_code::type_mismatch, "expected TOML string"});
         value = input.as_string(std::nothrow);
         return {};
     } else if constexpr (std::is_integral_v<V>) {
-        if (!input.is_integer() || !fits_cpp_integer<V>(input.as_integer(std::nothrow)))
-            return std::unexpected("expected representable TOML integer");
+        if (!input.is_integer()) return std::unexpected(error_info{error_code::type_mismatch, "expected TOML integer"});
+        if (!fits_cpp_integer<V>(input.as_integer(std::nothrow)))
+            return std::unexpected(error_info{error_code::value_out_of_range, "TOML integer is out of range"});
         value = static_cast<V>(input.as_integer(std::nothrow));
         return {};
     } else if constexpr (std::is_floating_point_v<V>) {
-        if (!input.is_floating() && !input.is_integer()) return std::unexpected("expected TOML number");
+        if (!input.is_floating() && !input.is_integer()) return std::unexpected(error_info{error_code::type_mismatch, "expected TOML number"});
         const auto number = input.is_floating() ? input.as_floating(std::nothrow) : static_cast<double>(input.as_integer(std::nothrow));
         if (std::isfinite(number) && (number > std::numeric_limits<V>::max() || number < std::numeric_limits<V>::lowest()))
-            return std::unexpected("TOML floating-point value is out of range");
+            return std::unexpected(error_info{error_code::value_out_of_range, "TOML floating-point value is out of range"});
         value = static_cast<V>(number);
         return {};
     } else if constexpr (std::is_enum_v<V>) {
         if (input.is_string()) {
             auto result = enum_detail::from_name<V>(input.as_string(std::nothrow), opts.enum_cast_case_sensitive);
-            if (!result) return std::unexpected("invalid TOML enum name");
+            if (!result) return std::unexpected(error_info{error_code::invalid_value, "invalid TOML enum name"});
             value = *result;
             return {};
         }
         using U = std::underlying_type_t<V>;
-        if (!input.is_integer()) return std::unexpected("expected TOML enum name or integer");
+        if (!input.is_integer()) return std::unexpected(error_info{error_code::type_mismatch, "expected TOML enum name or integer"});
         auto number = input.as_integer(std::nothrow);
         if constexpr (std::same_as<U, bool>) {
-            if (number != 0 && number != 1) return std::unexpected("TOML enum integer is out of range");
-        } else if (!fits_cpp_integer<U>(number)) return std::unexpected("TOML enum integer is out of range");
+            if (number != 0 && number != 1) return std::unexpected(error_info{error_code::value_out_of_range, "TOML enum integer is out of range"});
+        } else if (!fits_cpp_integer<U>(number))
+            return std::unexpected(error_info{error_code::value_out_of_range, "TOML enum integer is out of range"});
         value = static_cast<V>(static_cast<U>(number));
         return {};
     } else if constexpr (std::same_as<V, ::toml::local_date>) {
-        if (!input.is_local_date()) return std::unexpected("expected TOML local date");
+        if (!input.is_local_date()) return std::unexpected(error_info{error_code::type_mismatch, "expected TOML local date"});
         value = input.as_local_date(std::nothrow);
         return {};
     } else if constexpr (std::same_as<V, ::toml::local_time>) {
-        if (!input.is_local_time()) return std::unexpected("expected TOML local time");
-        if (input.as_local_time_fmt(std::nothrow).subsecond_precision > 9) return std::unexpected("TOML time exceeds nanosecond precision");
+        if (!input.is_local_time()) return std::unexpected(error_info{error_code::type_mismatch, "expected TOML local time"});
+        if (input.as_local_time_fmt(std::nothrow).subsecond_precision > 9)
+            return std::unexpected(error_info{error_code::value_out_of_range, "TOML time exceeds nanosecond precision"});
         value = input.as_local_time(std::nothrow);
         return {};
     } else if constexpr (std::same_as<V, ::toml::local_datetime>) {
-        if (!input.is_local_datetime()) return std::unexpected("expected TOML local datetime");
-        if (input.as_local_datetime_fmt(std::nothrow).subsecond_precision > 9) return std::unexpected("TOML datetime exceeds nanosecond precision");
+        if (!input.is_local_datetime()) return std::unexpected(error_info{error_code::type_mismatch, "expected TOML local datetime"});
+        if (input.as_local_datetime_fmt(std::nothrow).subsecond_precision > 9)
+            return std::unexpected(error_info{error_code::value_out_of_range, "TOML datetime exceeds nanosecond precision"});
         value = input.as_local_datetime(std::nothrow);
         return {};
     } else if constexpr (std::same_as<V, ::toml::offset_datetime>) {
-        if (!input.is_offset_datetime()) return std::unexpected("expected TOML offset datetime");
-        if (input.as_offset_datetime_fmt(std::nothrow).subsecond_precision > 9) return std::unexpected("TOML datetime exceeds nanosecond precision");
+        if (!input.is_offset_datetime()) return std::unexpected(error_info{error_code::type_mismatch, "expected TOML offset datetime"});
+        if (input.as_offset_datetime_fmt(std::nothrow).subsecond_precision > 9)
+            return std::unexpected(error_info{error_code::value_out_of_range, "TOML datetime exceeds nanosecond precision"});
         value = input.as_offset_datetime(std::nothrow);
         return {};
     } else if constexpr (extended::sequence<V>) {
-        if (!input.is_array()) return std::unexpected("expected TOML array");
+        if (!input.is_array()) return std::unexpected(error_info{error_code::type_mismatch, "expected TOML array"});
         V           candidate = extended::empty_like(value);
+        auto        cursor    = extended::sequence_cursor(candidate);
         auto        existing  = value.begin();
         std::size_t index{};
         for (const auto& item : input.as_array(std::nothrow)) {
             typename V::value_type element{};
             if (existing != value.end()) element = *existing++;
             if (auto result = read(element, item, opts, formatter); !result)
-                return std::unexpected("array item " + std::to_string(index) + ": " + result.error());
-            extended::append(candidate, std::move(element));
+                return std::unexpected(reflection::detail::at_index(std::move(result.error()), index));
+            extended::append(candidate, cursor, std::move(element));
             ++index;
         }
         value = std::move(candidate);
         return {};
+    } else if constexpr (traits::valarray_traits<V>::value) {
+        if (!input.is_array()) return std::unexpected(error_info{error_code::type_mismatch, "expected TOML array"});
+        const auto& array = input.as_array(std::nothrow);
+        V           candidate{};
+        candidate.resize(array.size());
+        for (std::size_t i = 0; i < array.size(); ++i) {
+            // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access) -- both indices are bounded by array.size().
+            if (auto result = read(candidate[i], array[i], opts, formatter); !result)
+                return std::unexpected(reflection::detail::at_index(std::move(result.error()), i));
+        }
+        value = std::move(candidate);
+        return {};
     } else if constexpr (traits::sequence_traits<V>::value || traits::vector_bool_traits<V>::value || traits::tuple_traits<V>::value) {
-        if (!input.is_array()) return std::unexpected("expected TOML array");
+        if (!input.is_array()) return std::unexpected(error_info{error_code::type_mismatch, "expected TOML array"});
         const auto& array     = input.as_array(std::nothrow);
         V           candidate = value;
         if constexpr (traits::vector_bool_traits<V>::value || (traits::sequence_traits<V>::value && requires { candidate.resize(array.size()); }))
             candidate.resize(array.size());
         else if constexpr (traits::sequence_traits<V>::value) {
-            if (candidate.size() != array.size()) return std::unexpected("incorrect TOML array length");
-        } else if (std::tuple_size_v<V> != array.size()) return std::unexpected("incorrect TOML array length");
+            if (candidate.size() != array.size()) return std::unexpected(error_info{error_code::invalid_value, "incorrect TOML array length"});
+        } else if (std::tuple_size_v<V> != array.size()) return std::unexpected(error_info{error_code::invalid_value, "incorrect TOML array length"});
         // The candidate was resized or its size checked against the input array.
         // NOLINTBEGIN(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
         for (std::size_t i = 0; i < array.size(); ++i) {
-            std::expected<void, std::string> result;
+            result_t<> result;
             if constexpr (traits::vector_bool_traits<V>::value) {
                 bool element{};
                 result = read(element, array[i], opts, formatter);
@@ -232,36 +252,39 @@ std::expected<void, std::string> read(T& value, const node& input, const deseria
                 }(std::make_index_sequence<std::tuple_size_v<V>>{});
             }
             // NOLINTEND(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
-            if (!result) return std::unexpected("array item " + std::to_string(i) + ": " + result.error());
+            if (!result) return std::unexpected(reflection::detail::at_index(std::move(result.error()), i));
         }
         value = std::move(candidate);
         return {};
     } else if constexpr (extended::associative<V>) {
-        if (!input.is_table()) return std::unexpected("expected TOML table");
+        if (!input.is_table()) return std::unexpected(error_info{error_code::type_mismatch, "expected TOML table"});
         V candidate = extended::empty_like(value);
         for (const auto& [key, child] : input.as_table(std::nothrow)) {
             if constexpr (traits::map_traits<V>::value) {
                 auto& field = candidate[key];
-                if (auto result = read(field, child, opts, formatter); !result) return std::unexpected("key '" + key + "': " + result.error());
+                if (auto result = read(field, child, opts, formatter); !result)
+                    return std::unexpected(reflection::detail::at_path(std::move(result.error()), key));
             } else {
                 auto converted = extended::key_from_string<serializer, typename V::key_type>(key, opts.enum_cast_case_sensitive);
-                if (!converted) return std::unexpected("invalid TOML key: " + key);
+                if (!converted) return std::unexpected(reflection::detail::at_path(error_info{error_code::invalid_value, "invalid TOML key"}, key));
                 auto [it, inserted] = candidate.emplace(std::move(*converted), typename V::mapped_type{});
-                if (!inserted) return std::unexpected("duplicate converted TOML key: " + key);
-                if (auto result = read(it->second, child, opts, formatter); !result) return std::unexpected("key '" + key + "': " + result.error());
+                if (!inserted)
+                    return std::unexpected(reflection::detail::at_path(error_info{error_code::duplicate_key, "duplicate converted TOML key"}, key));
+                if (auto result = read(it->second, child, opts, formatter); !result)
+                    return std::unexpected(reflection::detail::at_path(std::move(result.error()), key));
             }
         }
         value = std::move(candidate);
         return {};
     } else if constexpr (std::is_aggregate_v<V> && std::is_class_v<V>) {
-        if (!input.is_table()) return std::unexpected("expected TOML table");
+        if (!input.is_table()) return std::unexpected(error_info{error_code::type_mismatch, "expected TOML table"});
         constexpr auto count = aggregate::count<V>();
         static_assert(traits::unique_field_names<V>(std::make_index_sequence<count>{}), "TOML fields must have distinct names");
         auto names = traits::formatted_field_names<V>(formatter, std::make_index_sequence<count>{});
-        if (!names) return std::unexpected(names.error());
-        auto                             fields = aggregate::fields(value);
-        const auto&                      table  = input.as_table(std::nothrow);
-        std::expected<void, std::string> errors;
+        if (!names) return std::unexpected(error_info{error_code::invalid_value, names.error()});
+        auto        fields = aggregate::fields(value);
+        const auto& table  = input.as_table(std::nothrow);
+        result_t<>  errors;
         [&]<std::size_t... I>(std::index_sequence<I...>) {
             (
                 [&] {
@@ -269,9 +292,16 @@ std::expected<void, std::string> read(T& value, const node& input, const deseria
                     auto  found = table.find(std::get<I>(*names));
                     if (found == table.end()) {
                         if constexpr (accepts_absent<decltype(field)>()) reset_absent(field);
-                        else if (opts.check_missing_fields) traits::append_error(errors, "missing field: " + std::get<I>(*names));
+                        else if (opts.check_missing_fields)
+                            traits::append_error(
+                                errors,
+                                reflection::detail::at_path(
+                                    error_info{error_code::missing_field, "missing field: " + std::get<I>(*names)},
+                                    std::get<I>(*names)
+                                )
+                            );
                     } else if (auto result = read(field, found->second, opts, formatter); !result) {
-                        traits::append_error(errors, "field '" + std::get<I>(*names) + "': " + result.error());
+                        traits::append_error(errors, reflection::detail::at_path(std::move(result.error()), std::get<I>(*names)));
                     }
                 }(),
                 ...);
@@ -279,7 +309,8 @@ std::expected<void, std::string> read(T& value, const node& input, const deseria
         if (opts.check_unknown_fields) {
             for (const auto& [key, child] : table) {
                 (void)child;
-                if (std::find(names->begin(), names->end(), key) == names->end()) traits::append_error(errors, "unknown TOML field: " + key);
+                if (std::find(names->begin(), names->end(), key) == names->end())
+                    traits::append_error(errors, reflection::detail::at_path(error_info{error_code::unknown_field, "unknown TOML field"}, key));
             }
         }
         return errors;

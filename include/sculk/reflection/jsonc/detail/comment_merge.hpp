@@ -26,6 +26,50 @@ std::expected<bool, std::string> same_comment_value(const J& left, const J& righ
 }
 
 template <typename J>
+std::expected<void, std::string> clear_existing_comment_state(J& target, const J& source) {
+    target.clear_before_comments();
+    target.clear_after_comments();
+    if (target.is_object() && source.is_object()) {
+        auto items = source.items();
+        if (!items) return std::unexpected(items.error().message());
+        for (const auto& [key, value] : *items) {
+            auto contains = target.contains(key);
+            if (!contains) return std::unexpected(contains.error().message());
+            if (!*contains) continue;
+            if (auto cleared = target.clear_key_before_comments(key); !cleared) return std::unexpected(cleared.error().message());
+            if (auto cleared = target.clear_key_after_comments(key); !cleared) return std::unexpected(cleared.error().message());
+            // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access) -- key was verified with contains().
+            auto child = target[key];
+            if (!child) return std::unexpected(child.error().message());
+            child->get().clear_before_comments();
+            child->get().clear_after_comments();
+            if (auto result = clear_existing_comment_state(child->get(), value); !result) return result;
+        }
+    } else if (target.is_array() && source.is_array()) {
+        std::vector<bool> matched(target.size());
+        for (const auto& old_value : source) {
+            for (std::size_t i = 0; i < target.size(); ++i) {
+                // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access) -- i is bounded by target.size().
+                if (matched[i]) continue;
+                // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access) -- i is bounded by target.size().
+                auto new_value = target[i];
+                if (!new_value) return std::unexpected(new_value.error().message());
+                auto same = same_comment_value(new_value->get(), old_value);
+                if (!same) return std::unexpected(same.error());
+                if (!*same) continue;
+                // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access) -- i is bounded by target.size().
+                matched[i] = true;
+                new_value->get().clear_before_comments();
+                new_value->get().clear_after_comments();
+                if (auto result = clear_existing_comment_state(new_value->get(), old_value); !result) return result;
+                break;
+            }
+        }
+    }
+    return {};
+}
+
+template <typename J>
 std::expected<void, std::string> merge_sequence_comments(J& target, const J& source) {
     if (target.is_object() && source.is_object()) {
         auto items = source.items();

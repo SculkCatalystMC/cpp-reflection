@@ -7,6 +7,7 @@
 
 #pragma once
 
+#include "sculk/reflection/result.hpp"
 #include "sculk/reflection/yaml/detail/deserialization.hpp"
 
 namespace sculk::reflection::yaml {
@@ -56,17 +57,20 @@ public:
     }
 
     /** @brief Parse one document without expanding its alias graph. */
-    [[nodiscard]] static std::expected<document, std::string> parse(std::string_view input, const deserialization_options& opts = {}) {
+    [[nodiscard]] static result_t<document> parse(std::string_view input, const deserialization_options& opts = {}) {
         if (!detail::valid_utf8(input)) return std::unexpected("YAML input contains invalid UTF-8");
         document result;
         result.input_ = std::make_unique<std::string>(input);
         fy_parse_cfg config{};
-        config.flags = static_cast<fy_parse_cfg_flags>(FYPCF_QUIET | FYPCF_KEEP_STYLE | (opts.ignore_comments ? 0 : FYPCF_PARSE_COMMENTS));
+        config.flags = static_cast<fy_parse_cfg_flags>(
+            FYPCF_QUIET | FYPCF_KEEP_STYLE | FYPCF_ALLOW_DUPLICATE_KEYS | (opts.ignore_comments ? 0 : FYPCF_PARSE_COMMENTS)
+        );
         result.parser_.reset(fy_parser_create(&config));
         if (!result.parser_ || fy_parser_set_string(result.parser_.get(), result.input_->data(), result.input_->size()))
             return std::unexpected("cannot initialize YAML parser");
         result.document_ = decltype(document_)(fy_parse_load_document(result.parser_.get()), document_deleter{result.parser_.get()});
         if (!result.document_) return std::unexpected("invalid or empty YAML document");
+        if (auto keys = detail::validate_mapping_keys(fy_document_root(result.document_.get())); !keys) return std::unexpected(keys.error());
         if (!opts.ignore_comments)
             if (auto comments = detail::preserve_alias_comments(fy_document_root(result.document_.get()), *result.input_, true); !comments)
                 return std::unexpected(comments.error());
@@ -85,7 +89,7 @@ public:
     [[nodiscard]] const fy_document* native_handle() const { return document_.get(); }
 
     /** @brief Emit the document without resolving aliases. */
-    [[nodiscard]] std::expected<std::string, std::string> emit(const serialization_options& opts = {}) const {
+    [[nodiscard]] result_t<std::string> emit(const serialization_options& opts = {}) const {
         if (!document_) return std::unexpected("empty YAML document");
         if (opts.indent < 0 || opts.indent > 9) return std::unexpected("YAML indentation must be between 0 and 9");
         auto flags = static_cast<fy_emitter_cfg_flags>(
@@ -96,7 +100,7 @@ public:
         if (!output) return std::unexpected("cannot emit YAML document");
         std::string text(output.get());
         auto        check = parse(text);
-        if (!check) return std::unexpected("emitted YAML failed verification: " + check.error());
+        if (!check) return std::unexpected("emitted YAML failed verification: " + std::string(check.error().message()));
         return text;
     }
 };

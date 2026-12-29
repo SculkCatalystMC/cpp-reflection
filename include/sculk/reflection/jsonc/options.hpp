@@ -6,8 +6,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
 #pragma once
-#include <cstdint>
-
 namespace sculk::reflection::jsonc {
 
 /** @brief Configure JSONC serialization and file output. */
@@ -42,26 +40,6 @@ struct deserialization_options {
     bool check_missing_fields = false;
     /// @brief Report unknown fields.
     bool check_unknown_fields = false;
-};
-
-/** @brief Configure loading and optional rewriting of a JSONC file. */
-struct load_options {
-    /// @brief Control when the file is rewritten.
-    enum class policy : std::uint8_t {
-        always_rewrite    = 0,
-        rewrite_on_format = 1,
-        rewrite_on_error  = 2,
-        never_rewrite     = 3,
-    };
-
-    /// @brief Parsing and deserialization settings.
-    deserialization_options deserialize{};
-    /// @brief Serialization and output settings for a rewrite.
-    serialization_options serialize{};
-    /// @brief Allow creating a missing file when rewriting is enabled.
-    bool create_if_missing = true;
-    /// @brief Select the rewrite policy.
-    policy rewrite_condition = policy::always_rewrite;
 };
 
 } // namespace sculk::reflection::jsonc

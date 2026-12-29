@@ -127,7 +127,8 @@ std::expected<node_ptr, std::string> write(
     } else if constexpr (extended::string_convertible<V>) {
         return write(doc, std::string(value), opts, formatter, attach_comments, comment_container);
     } else if constexpr (
-        traits::sequence_traits<V>::value || traits::vector_bool_traits<V>::value || traits::tuple_traits<V>::value || extended::sequence<V>
+        traits::sequence_traits<V>::value || traits::vector_bool_traits<V>::value || traits::tuple_traits<V>::value
+        || traits::valarray_traits<V>::value || extended::sequence<V>
     ) {
         node_ptr result(comment_container ? fy_node_build_from_string(doc, "[]", 2) : fy_node_create_sequence(doc), fy_node_free);
         if (!result) return std::unexpected("cannot allocate YAML sequence");
@@ -146,7 +147,12 @@ std::expected<node_ptr, std::string> write(
             (void)child->release();
         };
         if constexpr (traits::tuple_traits<V>::value) std::apply([&](const auto&... items) { (append(items), ...); }, value);
-        else
+        else if constexpr (traits::valarray_traits<V>::value) {
+            for (std::size_t i = 0; i < value.size(); ++i) {
+                // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access) -- i is bounded by size().
+                append(value[i]);
+            }
+        } else
             for (const auto& item : value) {
                 if constexpr (traits::vector_bool_traits<V>::value) append(static_cast<bool>(item));
                 else append(item);
@@ -157,9 +163,52 @@ std::expected<node_ptr, std::string> write(
         node_ptr result(comment_container ? fy_node_build_from_string(doc, "{}", 2) : fy_node_create_mapping(doc), fy_node_free);
         if (!result) return std::unexpected("cannot allocate YAML mapping");
         std::expected<void, std::string> status;
-        auto                             append = [&](std::string_view name, const auto& element) {
+        std::vector<fy_node*>            keys;
+        auto                             make_string_key = [&](std::string text) -> std::expected<node_ptr, std::string> {
+            if (!valid_utf8(text)) return std::unexpected("YAML key contains invalid UTF-8");
+            node_ptr key(fy_node_create_scalar_copy(doc, text.data(), text.size()), fy_node_free);
+            if (!key) return std::unexpected("cannot allocate YAML key");
+            if (resolved_key_tag(key.get(), text) != "tag:yaml.org,2002:str") fy_node_set_style(key.get(), FYNS_DOUBLE_QUOTED);
+            return key;
+        };
+        auto append_entry = [&](const auto& entry_key, const auto& element) {
             if (!status) return;
             if (!opts.keep_null && is_null_field(element)) return;
+            using Key = std::remove_cvref_t<decltype(entry_key)>;
+            auto key  = [&]() -> std::expected<node_ptr, std::string> {
+                if constexpr (has_custom<Key>) {
+                    if constexpr (extended::representation<serializer, Key>().first == extended::conversion_kind::string)
+                        return make_string_key(extended::to_representation<serializer>(entry_key));
+                    else return write(doc, entry_key, opts, formatter);
+                } else if constexpr (std::same_as<Key, std::string>) return make_string_key(entry_key);
+                else if constexpr (extended::string_convertible<Key>) return make_string_key(std::string(entry_key));
+                else return write(doc, entry_key, opts, formatter);
+            }();
+            auto child = write(doc, element, opts, formatter, false, comment_container);
+            if (!key || !child) {
+                status = std::unexpected(key ? child.error() : key.error());
+                return;
+            }
+            if (std::ranges::any_of(keys, [&](fy_node* existing) { return same_key(existing, key->get()); })) {
+                status = std::unexpected("duplicate YAML mapping key");
+                return;
+            }
+            if (!opts.ignore_comments) {
+                if (auto comments = write_key_comments(element, key->get()); !comments) {
+                    status = std::unexpected(comments.error());
+                    return;
+                }
+            }
+            if (fy_node_mapping_append(result.get(), key->get(), child->get())) {
+                status = std::unexpected("cannot append YAML mapping");
+                return;
+            }
+            keys.push_back(key->get());
+            (void)key->release(); // NOLINT(bugprone-unused-return-value) -- ownership passed to the mapping
+            (void)child->release();
+        };
+        auto append_field = [&](std::string_view name, const auto& element) {
+            if (!status || (!opts.keep_null && is_null_field(element))) return;
             if (!valid_utf8(name)) {
                 status = std::unexpected("YAML key contains invalid UTF-8");
                 return;
@@ -168,6 +217,10 @@ std::expected<node_ptr, std::string> write(
             auto     child = write(doc, element, opts, formatter, false, comment_container);
             if (!key || !child) {
                 status = std::unexpected(child ? "cannot allocate YAML key" : child.error());
+                return;
+            }
+            if (std::ranges::any_of(keys, [&](fy_node* existing) { return same_key(existing, key.get()); })) {
+                status = std::unexpected("duplicate YAML mapping key");
                 return;
             }
             if (!opts.ignore_comments) {
@@ -180,19 +233,14 @@ std::expected<node_ptr, std::string> write(
                 status = std::unexpected("cannot append YAML mapping");
                 return;
             }
+            keys.push_back(key.get());
             (void)key.release(); // NOLINT(bugprone-unused-return-value) -- ownership passed to the mapping
             (void)child->release();
         };
         if constexpr (traits::map_traits<V>::value) {
-            for (const auto& [key, element] : value) append(key, element);
+            for (const auto& [key, element] : value) append_entry(key, element);
         } else if constexpr (extended::associative<V>) {
-            std::unordered_set<std::string> names{};
-            for (const auto& [key, element] : value) {
-                auto name = extended::key_to_string<serializer>(key);
-                if (!name) return std::unexpected(name.error());
-                if (!names.emplace(*name).second) return std::unexpected("duplicate YAML stringified key");
-                append(*name, element);
-            }
+            for (const auto& [key, element] : value) append_entry(key, element);
         } else {
             constexpr auto count = aggregate::count<V>();
             static_assert(traits::unique_field_names<V>(std::make_index_sequence<count>{}), "YAML fields must have distinct names");
@@ -200,7 +248,7 @@ std::expected<node_ptr, std::string> write(
             if (!names) return std::unexpected(names.error());
             auto fields = aggregate::fields(value);
             [&]<std::size_t... I>(std::index_sequence<I...>) {
-                (append(std::get<I>(*names), *aggregate::pointer_at<I>(fields)), ...);
+                (append_field(std::get<I>(*names), *aggregate::pointer_at<I>(fields)), ...);
             }(std::make_index_sequence<count>{});
         }
         if (!status) return std::unexpected(status.error());
@@ -247,7 +295,7 @@ template <typename T, typename F>
 [[nodiscard]] std::expected<std::string, std::string> serialize_document(const T& value, const serialization_options& opts, F& formatter) {
     if (opts.indent < 0 || opts.indent > 9) return std::unexpected("YAML indentation must be between 0 and 9");
     fy_parse_cfg config{};
-    config.flags = static_cast<fy_parse_cfg_flags>(FYPCF_QUIET | FYPCF_PARSE_COMMENTS | FYPCF_KEEP_STYLE);
+    config.flags = static_cast<fy_parse_cfg_flags>(FYPCF_QUIET | FYPCF_PARSE_COMMENTS | FYPCF_KEEP_STYLE | FYPCF_ALLOW_DUPLICATE_KEYS);
     document_ptr document(fy_document_create(&config), fy_document_destroy);
     if (!document) return std::unexpected("cannot create YAML document");
     auto root = write(document.get(), value, opts, formatter);
@@ -260,6 +308,8 @@ template <typename T, typename F>
     std::string result(output.get());
     if (!valid_utf8(result)) return std::unexpected("YAML output contains invalid UTF-8");
     document_ptr check(fy_document_build_from_string(&config, result.data(), result.size()), fy_document_destroy);
+    if (check)
+        if (auto keys = validate_mapping_keys(fy_document_root(check.get())); !keys) return std::unexpected(keys.error());
     if (!check || !same_tree(fy_document_root(document.get()), fy_document_root(check.get()))
         || !same_comments(fy_document_root(document.get()), fy_document_root(check.get())))
         return std::unexpected("emitted YAML failed verification");

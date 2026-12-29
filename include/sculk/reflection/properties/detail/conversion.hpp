@@ -12,11 +12,23 @@
 #include "sculk/reflection/dispatcher.hpp"
 #include "sculk/reflection/properties/detail/document.hpp"
 #include "sculk/reflection/properties/options.hpp"
-#include "sculk/reflection/properties/serializer.hpp"
 #include "sculk/reflection/ranged.hpp"
 #include "sculk/reflection/utils/string_utils.hpp"
 #include <charconv>
 #include <cmath>
+
+namespace sculk::reflection::properties {
+
+/**
+ * @brief Customize conversion of a field to and from a properties value.
+ * @tparam T The field type.
+ * @note Specializations provide to_string(const T&) returning a string and
+ * from_string(std::string_view) returning std::optional<T>.
+ */
+template <typename T>
+struct serializer {};
+
+} // namespace sculk::reflection::properties
 
 namespace sculk::reflection::properties::detail {
 
@@ -53,11 +65,11 @@ consteval bool accepts_absent() {
 }
 
 template <typename T>
-std::expected<void, std::string> read_value(T& target, std::string_view text, const deserialization_options& opts) {
+result_t<> read_value(T& target, std::string_view text, const deserialization_options& opts) {
     using V = std::remove_cvref_t<T>;
     if constexpr (custom_string<V>) {
         std::optional<V> candidate = serializer<V>::from_string(text);
-        if (!candidate) return std::unexpected("custom properties deserializer rejected value");
+        if (!candidate) return std::unexpected(error_info{error_code::invalid_value, "custom properties deserializer rejected value"});
         target = std::move(*candidate);
         return {};
     } else if constexpr (wrapper<V>) {
@@ -81,8 +93,8 @@ std::expected<void, std::string> read_value(T& target, std::string_view text, co
             adapters::set_monostate(target);
             return {};
         }
-        std::expected<void, std::string> status  = std::unexpected("no variant alternative matched");
-        auto                             attempt = [&]<std::size_t I>() {
+        result_t<> status  = std::unexpected(error_info{error_code::type_mismatch, "no variant alternative matched"});
+        auto       attempt = [&]<std::size_t I>() {
             if (status) return;
             using Alternative = std::variant_alternative_t<I, V>;
             Alternative candidate{};
@@ -96,7 +108,7 @@ std::expected<void, std::string> read_value(T& target, std::string_view text, co
         }(std::make_index_sequence<std::variant_size_v<V>>{});
         return status;
     } else if constexpr (std::same_as<V, std::monostate>) {
-        if (!text.empty()) return std::unexpected("expected an empty value");
+        if (!text.empty()) return std::unexpected(error_info{error_code::type_mismatch, "expected an empty value"});
         target = {};
         return {};
     } else if constexpr (std::same_as<V, std::string>) {
@@ -105,19 +117,31 @@ std::expected<void, std::string> read_value(T& target, std::string_view text, co
     } else if constexpr (std::same_as<V, bool>) {
         if (text == "true") target = true;
         else if (text == "false") target = false;
-        else return std::unexpected("expected true or false");
+        else return std::unexpected(error_info{error_code::invalid_value, "expected true or false"});
         return {};
     } else if constexpr (std::is_arithmetic_v<V>) {
-        auto result = string_utils::str_to_num<V>(text);
-        if (!result) return std::unexpected("invalid or out-of-range number");
+        auto result = string_utils::detail::parse_number<V>(text);
+        if (!result) return std::unexpected(error_info{result.error(), "invalid or out-of-range number"});
         if constexpr (std::is_floating_point_v<V>)
-            if (!std::isfinite(*result)) return std::unexpected("non-finite number");
+            if (!std::isfinite(*result)) return std::unexpected(error_info{error_code::invalid_value, "non-finite number"});
         target = *result;
         return {};
     } else if constexpr (std::is_enum_v<V>) {
-        auto result = string_utils::str_to_enum<V, true>(text, opts.enum_cast_case_sensitive);
-        if (!result) return std::unexpected("invalid enum value");
-        target = *result;
+        if (auto result = string_utils::str_to_enum<V>(text, opts.enum_cast_case_sensitive)) {
+            target = *result;
+            return {};
+        }
+        using U = std::underlying_type_t<V>;
+        if constexpr (std::same_as<U, bool>) {
+            auto result = string_utils::detail::parse_number<unsigned>(text);
+            if (!result) return std::unexpected(error_info{result.error(), "invalid enum value"});
+            if (*result > 1) return std::unexpected(error_info{error_code::value_out_of_range, "enum value is out of range"});
+            target = static_cast<V>(*result != 0);
+        } else {
+            auto result = string_utils::detail::parse_number<U>(text);
+            if (!result) return std::unexpected(error_info{result.error(), "invalid enum value"});
+            target = static_cast<V>(*result);
+        }
         return {};
     } else {
         static_assert(!sizeof(V), "properties fields must be simple scalar values");
@@ -125,7 +149,7 @@ std::expected<void, std::string> read_value(T& target, std::string_view text, co
 }
 
 template <typename T>
-std::expected<std::string, std::string> write_value(const T& value, const serialization_options& opts) {
+result_t<std::string> write_value(const T& value, const serialization_options& opts) {
     using V = std::remove_cvref_t<T>;
     if constexpr (custom_string<V>) return std::string(serializer<V>::to_string(value));
     else if constexpr (wrapper<V>) return write_value(value.storage(), opts);
@@ -133,7 +157,7 @@ std::expected<std::string, std::string> write_value(const T& value, const serial
         if (!value) return std::string{};
         return write_value(*value, opts);
     } else if constexpr (adapters::variant_traits<V>::value) {
-        if (value.valueless_by_exception()) return std::unexpected("variant has no value");
+        if (value.valueless_by_exception()) return std::unexpected(error_info{error_code::invalid_value, "variant has no value"});
         return std::visit([&](const auto& item) { return write_value(item, opts); }, value);
     } else if constexpr (std::same_as<V, std::monostate>) return std::string{};
     else if constexpr (std::same_as<V, std::string>) return value;
@@ -145,11 +169,11 @@ std::expected<std::string, std::string> write_value(const T& value, const serial
         else return write_value(std::to_underlying(value), opts);
     } else if constexpr (std::is_arithmetic_v<V>) {
         if constexpr (std::is_floating_point_v<V>)
-            if (!std::isfinite(value)) return std::unexpected("non-finite number");
+            if (!std::isfinite(value)) return std::unexpected(error_info{error_code::invalid_value, "non-finite number"});
         char buffer[128];
         // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-pointer-arithmetic) -- the offset is the buffer size.
         auto [end, error] = std::to_chars(buffer, buffer + sizeof(buffer), value);
-        if (error != std::errc{}) return std::unexpected("cannot format number");
+        if (error != std::errc{}) return std::unexpected(error_info{error_code::serialization_error, "cannot format number"});
         return std::string(buffer, end);
     } else {
         static_assert(!sizeof(V), "properties fields must be simple scalar values");
@@ -172,14 +196,14 @@ std::vector<std::string> get_comments(const T& value) {
 }
 
 template <typename T, typename F>
-std::expected<void, std::string> read_object(T& value, const document& doc, const deserialization_options& opts, F& formatter) {
+result_t<> read_object(T& value, const document& doc, const deserialization_options& opts, F& formatter) {
     static_assert(std::is_aggregate_v<T> && std::is_class_v<T>, "properties root must be an aggregate object");
     constexpr auto count = aggregate::count<T>();
     static_assert(adapters::unique_field_names<T>(std::make_index_sequence<count>{}), "properties fields must have distinct names");
     auto names = adapters::formatted_field_names<T>(formatter, std::make_index_sequence<count>{});
-    if (!names) return std::unexpected(names.error());
-    auto                             fields = aggregate::fields(value);
-    std::expected<void, std::string> errors;
+    if (!names) return std::unexpected(error_info{error_code::duplicate_key, names.error()});
+    auto       fields = aggregate::fields(value);
+    result_t<> errors;
     [&]<std::size_t... I>(std::index_sequence<I...>) {
         (
             [&] {
@@ -188,12 +212,16 @@ std::expected<void, std::string> read_object(T& value, const document& doc, cons
                 if (!item) {
                     if constexpr (accepts_absent<decltype(field)>()) {
                         if (auto result = read_value(field, {}, opts); !result)
-                            adapters::append_error(errors, "field '" + std::get<I>(*names) + "': " + result.error());
-                    } else if (opts.check_missing_fields) adapters::append_error(errors, "missing field: " + std::get<I>(*names));
+                            adapters::append_error(errors, reflection::detail::at_path(std::move(result.error()), std::get<I>(*names)));
+                    } else if (opts.check_missing_fields)
+                        adapters::append_error(
+                            errors,
+                            reflection::detail::at_path(error_info{error_code::missing_field, "missing field"}, std::get<I>(*names))
+                        );
                     return;
                 }
                 auto result = read_value(field, item->value, opts);
-                if (!result) adapters::append_error(errors, "field '" + std::get<I>(*names) + "': " + result.error());
+                if (!result) adapters::append_error(errors, reflection::detail::at_path(std::move(result.error()), std::get<I>(*names)));
                 else set_comments(field, opts.ignore_comments ? std::vector<std::string>{} : comments(item->prefix));
             }(),
             ...);
@@ -206,22 +234,21 @@ std::expected<void, std::string> read_object(T& value, const document& doc, cons
                     known = true;
                     break;
                 }
-            if (!known) adapters::append_error(errors, "unknown field: " + item.key);
+            if (!known) adapters::append_error(errors, reflection::detail::at_path(error_info{error_code::unknown_field, "unknown field"}, item.key));
         }
     }
     return errors;
 }
 
 template <typename T, typename F>
-std::expected<void, std::string>
-write_object(const T& value, document& doc, const serialization_options& opts, F& formatter, bool preserve_comments) {
+result_t<> write_object(const T& value, document& doc, const serialization_options& opts, F& formatter) {
     static_assert(std::is_aggregate_v<T> && std::is_class_v<T>, "properties root must be an aggregate object");
     constexpr auto count = aggregate::count<T>();
     static_assert(adapters::unique_field_names<T>(std::make_index_sequence<count>{}), "properties fields must have distinct names");
     auto names = adapters::formatted_field_names<T>(formatter, std::make_index_sequence<count>{});
-    if (!names) return std::unexpected(names.error());
-    auto                             fields = aggregate::fields(value);
-    std::expected<void, std::string> status;
+    if (!names) return std::unexpected(error_info{error_code::duplicate_key, names.error()});
+    auto       fields = aggregate::fields(value);
+    result_t<> status;
     [&]<std::size_t... I>(std::index_sequence<I...>) {
         (
             [&] {
@@ -229,31 +256,34 @@ write_object(const T& value, document& doc, const serialization_options& opts, F
                 const auto& field   = *aggregate::pointer_at<I>(fields);
                 auto        encoded = write_value(field, opts);
                 if (!encoded) {
-                    status = std::unexpected("field '" + std::get<I>(*names) + "': " + encoded.error());
+                    status = std::unexpected(reflection::detail::at_path(std::move(encoded.error()), std::get<I>(*names)));
                     return;
                 }
                 if (!valid_utf8(std::get<I>(*names)) || !valid_utf8(*encoded)) {
-                    status = std::unexpected("field '" + std::get<I>(*names) + "': invalid UTF-8");
+                    status =
+                        std::unexpected(reflection::detail::at_path(error_info{error_code::invalid_value, "invalid UTF-8"}, std::get<I>(*names)));
                     return;
                 }
                 auto* item = find(doc, std::get<I>(*names));
                 if (!item) {
                     auto prefix = comment_prefix(get_comments(field));
                     if (!opts.ignore_comments && !valid_utf8(prefix)) {
-                        status = std::unexpected("field '" + std::get<I>(*names) + "': comment contains invalid UTF-8");
+                        status = std::unexpected(
+                            reflection::detail::at_path(error_info{error_code::invalid_value, "comment contains invalid UTF-8"}, std::get<I>(*names))
+                        );
                         return;
                     }
                     doc.entries.push_back({std::get<I>(*names), std::move(*encoded), std::move(prefix)});
                 } else {
                     item->value = std::move(*encoded);
-                    if (!preserve_comments) {
-                        auto prefix = comment_prefix(get_comments(field));
-                        if (!opts.ignore_comments && !valid_utf8(prefix)) {
-                            status = std::unexpected("field '" + std::get<I>(*names) + "': comment contains invalid UTF-8");
-                            return;
-                        }
-                        item->prefix = std::move(prefix);
+                    auto prefix = comment_prefix(get_comments(field));
+                    if (!opts.ignore_comments && !valid_utf8(prefix)) {
+                        status = std::unexpected(
+                            reflection::detail::at_path(error_info{error_code::invalid_value, "comment contains invalid UTF-8"}, std::get<I>(*names))
+                        );
+                        return;
                     }
+                    item->prefix = std::move(prefix);
                 }
             }(),
             ...);

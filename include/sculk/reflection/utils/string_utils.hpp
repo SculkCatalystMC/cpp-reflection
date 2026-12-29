@@ -8,6 +8,7 @@
 #pragma once
 #include "sculk/reflection/detail/concepts.hpp"
 #include "sculk/reflection/detail/enum.hpp"
+#include "sculk/reflection/result.hpp"
 #include <cerrno>
 #include <charconv>
 #include <cstdlib>
@@ -16,6 +17,51 @@
 namespace sculk::reflection {
 
 namespace string_utils {
+
+namespace detail {
+
+template <typename T>
+    requires(std::is_arithmetic_v<T> && !std::same_as<T, bool>)
+constexpr std::expected<T, error_code> parse_number(std::string_view sv) {
+    if constexpr (std::is_unsigned_v<T>) {
+        if (sv.starts_with('-')) {
+            const auto magnitude = sv.substr(1);
+            if (magnitude.empty()) return std::unexpected(error_code::invalid_value);
+            for (char digit : magnitude)
+                if (digit < '0' || digit > '9') return std::unexpected(error_code::invalid_value);
+            return std::unexpected(error_code::value_out_of_range);
+        }
+    }
+#if defined(__APPLE__) && (!defined(__ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__) || __ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__ < 260000)
+    constexpr bool use_c_floating = true;
+#else
+    constexpr bool use_c_floating = false;
+#endif
+    if constexpr (std::is_floating_point_v<T> && (use_c_floating || !requires(const char* p, T& value) { std::from_chars(p, p, value); })) {
+        std::string input(sv);
+        char*       end = nullptr;
+        errno           = 0;
+        T value{};
+        if constexpr (std::same_as<T, float>) value = std::strtof(input.c_str(), &end);
+        else if constexpr (std::same_as<T, double>) value = std::strtod(input.c_str(), &end);
+        else value = std::strtold(input.c_str(), &end);
+        // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-pointer-arithmetic) -- the offset is the input size.
+        if (end == input.c_str() || end != input.c_str() + input.size()) return std::unexpected(error_code::invalid_value);
+        if (errno == ERANGE) return std::unexpected(error_code::value_out_of_range);
+        return value;
+    } else {
+        if (sv.empty()) return std::unexpected(error_code::invalid_value);
+        T value{};
+        // NOLINTBEGIN(cppcoreguidelines-pro-bounds-pointer-arithmetic)
+        auto [end, code] = std::from_chars(sv.data(), sv.data() + sv.size(), value);
+        if (code == std::errc::invalid_argument || end != sv.data() + sv.size()) return std::unexpected(error_code::invalid_value);
+        // NOLINTEND(cppcoreguidelines-pro-bounds-pointer-arithmetic)
+        if (code == std::errc::result_out_of_range) return std::unexpected(error_code::value_out_of_range);
+        return value;
+    }
+}
+
+} // namespace detail
 
 /**
  * @brief Convert a complete numeric string to an arithmetic value.
@@ -29,37 +75,9 @@ namespace string_utils {
 template <typename T>
     requires(std::is_arithmetic_v<T> && !std::same_as<T, bool>)
 constexpr std::optional<T> str_to_num(std::string_view sv) {
-#if defined(__APPLE__) && (!defined(__ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__) || __ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__ < 260000)
-    constexpr bool use_c_floating = true;
-#else
-    constexpr bool use_c_floating = false;
-#endif
-    if constexpr (std::is_floating_point_v<T> && (use_c_floating || !requires(const char* p, T& value) { std::from_chars(p, p, value); })) {
-        std::string input(sv);
-        char*       end = nullptr;
-        errno           = 0;
-
-        T res{};
-        if constexpr (std::same_as<T, float>) {
-            res = std::strtof(input.c_str(), &end);
-        } else if constexpr (std::same_as<T, double>) {
-            res = std::strtod(input.c_str(), &end);
-        } else {
-            res = std::strtold(input.c_str(), &end);
-        }
-
-        // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-pointer-arithmetic) -- the offset is the string's size.
-        if (errno == ERANGE || end == input.c_str() || end != input.c_str() + input.size()) { return std::nullopt; }
-        return res;
-    } else {
-        T res{};
-        // The size offset denotes the end of the string view.
-        // NOLINTBEGIN(cppcoreguidelines-pro-bounds-pointer-arithmetic)
-        auto [ptr, ec] = std::from_chars(sv.data(), sv.data() + sv.size(), res);
-        if (ec != std::errc() || ptr != sv.data() + sv.size()) { return std::nullopt; }
-        // NOLINTEND(cppcoreguidelines-pro-bounds-pointer-arithmetic)
-        return res;
-    }
+    auto result = detail::parse_number<T>(sv);
+    if (!result) return std::nullopt;
+    return *result;
 }
 
 /**

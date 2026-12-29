@@ -27,7 +27,8 @@ concept sequence =
     std::ranges::range<T> && !associative<T> && !std::same_as<T, std::string> && !adapters::sequence_traits<T>::value
     && !adapters::vector_bool_traits<T>::value && !adapters::tuple_traits<T>::value && requires(T& value, typename T::value_type element) {
            value.clear();
-           requires requires { value.emplace_back(std::move(element)); } || requires { value.insert(std::move(element)); };
+           requires requires { value.emplace_back(std::move(element)); } || requires { value.insert(std::move(element)); }
+                        || requires { value.insert_after(value.before_begin(), std::move(element)); };
        };
 
 template <typename T>
@@ -36,6 +37,7 @@ T empty_like(const T& value) {
     else if constexpr (requires { T(0, value.hash_function(), value.key_eq(), value.get_allocator()); })
         return T(0, value.hash_function(), value.key_eq(), value.get_allocator());
     else if constexpr (requires { T(value.get_allocator()); }) return T(value.get_allocator());
+    else if constexpr (std::default_initializable<T>) return T{};
     else {
         T result = value;
         result.clear();
@@ -44,8 +46,16 @@ T empty_like(const T& value) {
 }
 
 template <typename T>
-void append(T& value, typename T::value_type element) {
-    if constexpr (requires { value.emplace_back(std::move(element)); }) {
+auto sequence_cursor(T& value) {
+    if constexpr (requires { value.before_begin(); }) return value.before_begin();
+    else return value.end();
+}
+
+template <typename T, typename Cursor>
+void append(T& value, Cursor& cursor, typename T::value_type element) {
+    if constexpr (requires { value.insert_after(cursor, std::move(element)); }) {
+        cursor = value.insert_after(cursor, std::move(element));
+    } else if constexpr (requires { value.emplace_back(std::move(element)); }) {
         value.emplace_back(std::move(element));
     } else value.insert(std::move(element));
 }
@@ -53,7 +63,65 @@ void append(T& value, typename T::value_type element) {
 enum class conversion_kind { none, boolean, signed_integer, unsigned_integer, floating, string, object, array, any_number, value };
 
 template <template <typename> class S, typename T>
+concept custom_object_conversion = requires(const T& value) {
+    S<T>::to_object(value);
+    requires requires(const std::remove_cvref_t<decltype(S<T>::to_object(value))>& input) {
+        { S<T>::from_object(input) } -> std::convertible_to<std::optional<T>>;
+    };
+};
+
+template <template <typename> class S, typename T>
+concept custom_array_conversion = requires(const T& value) {
+    S<T>::to_array(value);
+    requires requires(const std::remove_cvref_t<decltype(S<T>::to_array(value))>& input) {
+        { S<T>::from_array(input) } -> std::convertible_to<std::optional<T>>;
+    };
+};
+
+template <template <typename> class S, typename T>
+concept custom_value_conversion = requires(const T& value) {
+    S<T>::to_value(value);
+    requires requires(const std::remove_cvref_t<decltype(S<T>::to_value(value))>& input) {
+        { S<T>::from_value(input) } -> std::convertible_to<std::optional<T>>;
+    };
+};
+
+template <template <typename> class S, typename T>
+consteval int conversion_count() {
+    constexpr bool boolean = requires(const T& v, bool x) {
+        { S<T>::to_boolean(v) } -> std::convertible_to<bool>;
+        { S<T>::from_boolean(x) } -> std::convertible_to<std::optional<T>>;
+    };
+    constexpr bool signed_integer = requires(const T& v, std::int64_t x) {
+        { S<T>::to_signed(v) } -> std::convertible_to<std::int64_t>;
+        { S<T>::from_signed(x) } -> std::convertible_to<std::optional<T>>;
+    };
+    constexpr bool unsigned_integer = requires(const T& v, std::uint64_t x) {
+        { S<T>::to_unsigned(v) } -> std::convertible_to<std::uint64_t>;
+        { S<T>::from_unsigned(x) } -> std::convertible_to<std::optional<T>>;
+    };
+    constexpr bool floating = requires(const T& v, long double x) {
+        { S<T>::to_float(v) } -> std::convertible_to<long double>;
+        { S<T>::from_float(x) } -> std::convertible_to<std::optional<T>>;
+    };
+    constexpr bool string = requires(const T& v, std::string_view x) {
+        { S<T>::to_string(v) } -> std::convertible_to<std::string>;
+        { S<T>::from_string(x) } -> std::convertible_to<std::optional<T>>;
+    };
+    constexpr bool object     = custom_object_conversion<S, T>;
+    constexpr bool array      = custom_array_conversion<S, T>;
+    constexpr bool any_number = requires(const T& v, std::string_view x) {
+        { S<T>::to_any_number(v) } -> std::convertible_to<std::string>;
+        { S<T>::from_any_number(x) } -> std::convertible_to<std::optional<T>>;
+    };
+    constexpr bool value = custom_value_conversion<S, T>;
+    return int(boolean) + int(signed_integer) + int(unsigned_integer) + int(floating) + int(string) + int(object) + int(array) + int(any_number)
+         + int(value);
+}
+
+template <template <typename> class S, typename T>
 consteval auto representation() {
+    static_assert(conversion_count<S, T>() <= 1, "serializer must define at most one bidirectional conversion category");
     if constexpr (requires(const T& v, bool x) {
                       { S<T>::to_boolean(v) } -> std::convertible_to<bool>;
                       { S<T>::from_boolean(x) } -> std::convertible_to<std::optional<T>>;
@@ -79,16 +147,16 @@ consteval auto representation() {
                            { S<T>::from_string(x) } -> std::convertible_to<std::optional<T>>;
                        })
         return std::pair{conversion_kind::string, std::type_identity<std::string>{}};
-    else if constexpr (requires(const T& v) { S<T>::to_object(v); } && requires(const std::remove_cvref_t<decltype(S<T>::to_object(std::declval<const T&>()))>& x) { { S<T>::from_object(x) } -> std::convertible_to<std::optional<T>>; })
+    else if constexpr (custom_object_conversion<S, T>)
         return std::pair{conversion_kind::object, std::type_identity<std::remove_cvref_t<decltype(S<T>::to_object(std::declval<const T&>()))>>{}};
-    else if constexpr (requires(const T& v) { S<T>::to_array(v); } && requires(const std::remove_cvref_t<decltype(S<T>::to_array(std::declval<const T&>()))>& x) { { S<T>::from_array(x) } -> std::convertible_to<std::optional<T>>; })
+    else if constexpr (custom_array_conversion<S, T>)
         return std::pair{conversion_kind::array, std::type_identity<std::remove_cvref_t<decltype(S<T>::to_array(std::declval<const T&>()))>>{}};
     else if constexpr (requires(const T& v, std::string_view x) {
                            { S<T>::to_any_number(v) } -> std::convertible_to<std::string>;
                            { S<T>::from_any_number(x) } -> std::convertible_to<std::optional<T>>;
                        })
         return std::pair{conversion_kind::any_number, std::type_identity<std::string>{}};
-    else if constexpr (requires(const T& v) { S<T>::to_value(v); } && requires(const std::remove_cvref_t<decltype(S<T>::to_value(std::declval<const T&>()))>& x) { { S<T>::from_value(x) } -> std::convertible_to<std::optional<T>>; })
+    else if constexpr (custom_value_conversion<S, T>)
         return std::pair{conversion_kind::value, std::type_identity<std::remove_cvref_t<decltype(S<T>::to_value(std::declval<const T&>()))>>{}};
     else return std::pair{conversion_kind::none, std::type_identity<void>{}};
 }
@@ -218,8 +286,9 @@ concept custom_key = requires(const T& value, std::string_view text) {
 
 template <template <typename> class S, typename T>
 std::expected<std::string, std::string> key_to_string(const T& value) {
-    if constexpr (std::same_as<T, std::string>) return value;
-    else if constexpr (custom_key<S, T>) return std::string(S<T>::to_string(value));
+    static_assert(conversion_count<S, T>() <= 1, "serializer must define at most one bidirectional conversion category");
+    if constexpr (custom_key<S, T>) return std::string(S<T>::to_string(value));
+    else if constexpr (std::same_as<T, std::string>) return value;
     else if constexpr (std::is_enum_v<T>) {
         if (auto name = string_utils::enum_to_str<T, true>(value)) return *name;
         return std::to_string(std::to_underlying(value));
@@ -238,8 +307,9 @@ std::expected<std::string, std::string> key_to_string(const T& value) {
 
 template <template <typename> class S, typename T>
 std::optional<T> key_from_string(std::string_view text, bool case_sensitive) {
-    if constexpr (std::same_as<T, std::string>) return std::string(text);
-    else if constexpr (custom_key<S, T>) return S<T>::from_string(text);
+    static_assert(conversion_count<S, T>() <= 1, "serializer must define at most one bidirectional conversion category");
+    if constexpr (custom_key<S, T>) return S<T>::from_string(text);
+    else if constexpr (std::same_as<T, std::string>) return std::string(text);
     else if constexpr (std::is_enum_v<T>) return string_utils::str_to_enum<T, true>(text, case_sensitive);
     else if constexpr (std::same_as<T, bool>) {
         if (text == "true") return true;

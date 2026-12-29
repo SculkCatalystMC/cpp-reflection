@@ -22,12 +22,13 @@ struct scalar_edit {
 inline std::expected<bool, std::string> valid_document(std::string_view input) {
     if (!valid_utf8(input)) return false;
     fy_parse_cfg config{};
-    config.flags = static_cast<fy_parse_cfg_flags>(FYPCF_QUIET | FYPCF_PARSE_COMMENTS | FYPCF_KEEP_STYLE);
+    config.flags = static_cast<fy_parse_cfg_flags>(FYPCF_QUIET | FYPCF_PARSE_COMMENTS | FYPCF_KEEP_STYLE | FYPCF_ALLOW_DUPLICATE_KEYS);
     std::unique_ptr<fy_parser, decltype(&fy_parser_destroy)> parser(fy_parser_create(&config), fy_parser_destroy);
     if (!parser || fy_parser_set_string(parser.get(), input.data(), input.size())) return std::unexpected("cannot initialize YAML parser");
     auto                                            destroy = [&](fy_document* document) { fy_parse_document_destroy(parser.get(), document); };
     std::unique_ptr<fy_document, decltype(destroy)> first(fy_parse_load_document(parser.get()), destroy);
     if (!first) return false;
+    if (!validate_mapping_keys(fy_document_root(first.get()))) return false;
     std::unique_ptr<fy_document, decltype(destroy)> extra(fy_parse_load_document(parser.get()), destroy);
     return !extra && !fy_parser_get_stream_error(parser.get());
 }
@@ -95,41 +96,50 @@ inline std::expected<void, std::string> merge_comments(fy_node* source, fy_node*
         return merge_comments(resolved, target, false);
     }
     if (fy_node_get_type(source) == FYNT_MAPPING && fy_node_get_type(target) == FYNT_MAPPING) {
-        void*                           iter = nullptr;
-        std::unordered_set<std::string> seen;
+        std::vector<fy_node_pair*> target_pairs;
+        void*                      target_iter = nullptr;
+        while (auto* pair = fy_node_mapping_iterate(target, &target_iter)) target_pairs.push_back(pair);
+        std::vector<fy_node*> seen;
+        void*                 iter = nullptr;
         while (auto* pair = fy_node_mapping_iterate(source, &iter)) {
-            auto name = scalar(fy_node_pair_key(pair));
-            if (!name || !seen.emplace(*name).second) return std::unexpected("invalid or duplicate YAML mapping key");
-            auto* other = fy_node_mapping_lookup_pair_by_string(target, name->data(), name->size());
-            if (!other) continue;
-            if (auto result = copy_comments(fy_node_pair_key(pair), fy_node_pair_key(other)); !result) return result;
+            auto* source_key = fy_node_pair_key(pair);
+            if (std::ranges::any_of(seen, [&](fy_node* previous) { return same_key(previous, source_key); }))
+                return std::unexpected("duplicate YAML mapping key");
+            seen.push_back(source_key);
+            auto other = std::find_if(target_pairs.begin(), target_pairs.end(), [&](fy_node_pair* candidate) {
+                return same_key(source_key, fy_node_pair_key(candidate));
+            });
+            if (other == target_pairs.end()) continue;
+            auto* target_pair = *other;
+            target_pairs.erase(other);
+            if (auto result = merge_comments(source_key, fy_node_pair_key(target_pair)); !result) return result;
             auto* old_value = fy_node_pair_value(pair);
             if (fy_node_is_alias(old_value)) {
                 std::string comments;
-                if (const char* top = node_comment(fy_node_pair_key(other), fycp_top)) comments = top;
+                if (const char* top = node_comment(fy_node_pair_key(target_pair), fycp_top)) comments = top;
                 for (auto placement : {fycp_top, fycp_right, fycp_bottom})
                     if (const char* text = node_comment(old_value, placement)) {
                         if (!comments.empty()) comments += '\n';
                         comments += text;
                     }
                 if (!comments.empty()) {
-                    auto* token = fy_node_get_start_token(fy_node_pair_key(other));
+                    auto* token = fy_node_get_start_token(fy_node_pair_key(target_pair));
                     if (!token || fy_token_set_comment(token, fycp_top, comments.data(), comments.size()))
                         return std::unexpected("cannot preserve YAML alias comments");
                 }
-                if (auto result = merge_comments(old_value, fy_node_pair_value(other), false); !result) return result;
+                if (auto result = merge_comments(old_value, fy_node_pair_value(target_pair), false); !result) return result;
             } else {
-                auto* new_value = fy_node_pair_value(other);
+                auto* new_value = fy_node_pair_value(target_pair);
                 if (auto result = merge_comments(old_value, new_value); !result) return result;
                 const char* inline_comment = fy_node_get_type(old_value) != FYNT_SCALAR && fy_node_get_style(old_value) == FYNS_FLOW
                                                ? node_comment(old_value, fycp_right)
                                                : nullptr;
                 if (inline_comment) {
-                    auto*       key_token   = fy_node_get_start_token(fy_node_pair_key(other));
+                    auto*       key_token   = fy_node_get_start_token(fy_node_pair_key(target_pair));
                     auto*       value_token = fy_node_get_start_token(new_value);
                     auto*       end_token   = fy_node_get_end_token(new_value);
                     std::string comments;
-                    if (const char* top = node_comment(fy_node_pair_key(other), fycp_top)) {
+                    if (const char* top = node_comment(fy_node_pair_key(target_pair), fycp_top)) {
                         comments  = top;
                         comments += '\n';
                     }
@@ -174,7 +184,9 @@ inline std::expected<void, std::string> merge_comments(fy_node* source, fy_node*
 inline std::expected<std::string, std::string>
 rewrite_tree(fy_document* original, fy_document* target, const fy_parse_cfg& config, std::string_view input) {
     document_ptr resolved(fy_document_build_from_string(&config, input.data(), input.size()), fy_document_destroy);
-    if (!resolved || fy_document_resolve(resolved.get())) return std::unexpected("cannot resolve existing YAML aliases");
+    if (!resolved) return std::unexpected("cannot parse existing YAML document");
+    if (needs_document_resolution(fy_document_root(resolved.get())) && fy_document_resolve(resolved.get()))
+        return std::unexpected("cannot resolve existing YAML aliases");
     if (auto result = preserve_alias_comments(fy_document_root(original), input); !result) return std::unexpected(result.error());
     if (auto result = merge_comments(fy_document_root(original), fy_document_root(target)); !result) return std::unexpected(result.error());
     auto                                        flags = static_cast<fy_emitter_cfg_flags>(FYECF_MODE_ORIGINAL | FYECF_OUTPUT_COMMENTS);
@@ -286,16 +298,23 @@ inline std::expected<void, std::string> collect_edits(fy_node* old_node, fy_node
     }
     if (type != FYNT_MAPPING || fy_node_mapping_item_count(old_node) != fy_node_mapping_item_count(new_node))
         return std::unexpected("cannot safely rewrite a changed YAML mapping");
-    std::unordered_set<std::string> seen;
-    void*                           iter = nullptr;
+    std::vector<fy_node_pair*> new_pairs;
+    void*                      new_iter = nullptr;
+    while (auto* pair = fy_node_mapping_iterate(new_node, &new_iter)) new_pairs.push_back(pair);
+    std::vector<fy_node*> seen;
+    void*                 iter = nullptr;
     while (auto* pair = fy_node_mapping_iterate(old_node, &iter)) {
         auto* key = fy_node_pair_key(pair);
         if (fy_node_get_anchor(key) || fy_node_get_tag_token(key)) return std::unexpected("cannot safely rewrite YAML mapping key");
-        auto name = scalar(key);
-        if (!name || !seen.emplace(*name).second) return std::unexpected("invalid or duplicate YAML mapping key");
-        auto* replacement = fy_node_mapping_lookup_by_string(new_node, name->data(), name->size());
-        if (!replacement) return std::unexpected("cannot safely rewrite a changed YAML mapping");
-        if (auto result = collect_edits(fy_node_pair_value(pair), replacement, input, edits); !result) return result;
+        if (std::ranges::any_of(seen, [&](fy_node* previous) { return same_key(previous, key); }))
+            return std::unexpected("duplicate YAML mapping key");
+        seen.push_back(key);
+        auto replacement =
+            std::find_if(new_pairs.begin(), new_pairs.end(), [&](fy_node_pair* candidate) { return same_key(key, fy_node_pair_key(candidate)); });
+        if (replacement == new_pairs.end()) return std::unexpected("cannot safely rewrite a changed YAML mapping");
+        auto* new_pair = *replacement;
+        new_pairs.erase(replacement);
+        if (auto result = collect_edits(fy_node_pair_value(pair), fy_node_pair_value(new_pair), input, edits); !result) return result;
     }
     return {};
 }
@@ -303,16 +322,19 @@ inline std::expected<void, std::string> collect_edits(fy_node* old_node, fy_node
 inline std::expected<std::string, std::string> rewrite(std::string_view input, std::string_view replacement) {
     if (!valid_utf8(input)) return std::unexpected("existing YAML contains invalid UTF-8");
     fy_parse_cfg config{};
-    config.flags = static_cast<fy_parse_cfg_flags>(FYPCF_QUIET | FYPCF_PARSE_COMMENTS | FYPCF_KEEP_STYLE | FYPCF_CREATE_MARKERS);
+    config.flags =
+        static_cast<fy_parse_cfg_flags>(FYPCF_QUIET | FYPCF_PARSE_COMMENTS | FYPCF_KEEP_STYLE | FYPCF_CREATE_MARKERS | FYPCF_ALLOW_DUPLICATE_KEYS);
     std::unique_ptr<fy_parser, decltype(&fy_parser_destroy)> parser(fy_parser_create(&config), fy_parser_destroy);
     if (!parser || fy_parser_set_string(parser.get(), input.data(), input.size())) return std::unexpected("cannot initialize YAML parser");
     auto                                            destroy = [&](fy_document* document) { fy_parse_document_destroy(parser.get(), document); };
     std::unique_ptr<fy_document, decltype(destroy)> original(fy_parse_load_document(parser.get()), destroy);
     if (!original) return std::unexpected("cannot parse existing YAML document");
+    if (auto keys = validate_mapping_keys(fy_document_root(original.get())); !keys) return std::unexpected(keys.error());
     std::unique_ptr<fy_document, decltype(destroy)> extra(fy_parse_load_document(parser.get()), destroy);
     if (extra || fy_parser_get_stream_error(parser.get())) return std::unexpected("invalid or multiple YAML documents");
     document_ptr target(fy_document_build_from_string(&config, replacement.data(), replacement.size()), fy_document_destroy);
     if (!target) return std::unexpected("cannot parse serialized YAML document");
+    if (auto keys = validate_mapping_keys(fy_document_root(target.get())); !keys) return std::unexpected(keys.error());
     std::vector<scalar_edit> edits;
     if (auto result = collect_edits(fy_document_root(original.get()), fy_document_root(target.get()), input, edits); !result)
         return rewrite_tree(original.get(), target.get(), config, input);
@@ -327,6 +349,7 @@ inline std::expected<std::string, std::string> rewrite(std::string_view input, s
     document_ptr check(fy_document_build_from_string(&config, output.data(), output.size()), fy_document_destroy);
     if (!check || !same_tree(fy_document_root(check.get()), fy_document_root(target.get())))
         return std::unexpected("rewritten YAML failed verification");
+    if (auto keys = validate_mapping_keys(fy_document_root(check.get())); !keys) return std::unexpected(keys.error());
     return output;
 }
 

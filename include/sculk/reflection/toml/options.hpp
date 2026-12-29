@@ -7,8 +7,6 @@
 
 #pragma once
 
-#include <cstdint>
-
 namespace sculk::reflection::toml {
 
 /** @brief Configure TOML serialization. */
@@ -31,20 +29,6 @@ struct deserialization_options {
     bool check_missing_fields = false;
     /// Match enum names case-sensitively.
     bool enum_cast_case_sensitive = false;
-};
-
-/** @brief Configure file creation and rewriting when loading. */
-struct load_options {
-    /// Controls when a loaded document is rewritten.
-    enum class policy : std::uint8_t { always_rewrite, rewrite_on_format, rewrite_on_error, never_rewrite };
-    /// Options used to read the existing document.
-    deserialization_options deserialize{};
-    /// Options used for a rewrite.
-    serialization_options serialize{};
-    /// Allow a missing file to be created when the policy permits writing.
-    bool create_if_missing = true;
-    /// Select the rewrite policy; defaults to always rewriting.
-    policy rewrite_condition = policy::always_rewrite;
 };
 
 } // namespace sculk::reflection::toml

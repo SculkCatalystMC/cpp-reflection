@@ -35,7 +35,7 @@ namespace sculk::reflection::toml {
 /// Specialize with matching to_/from_ functions for boolean, signed, unsigned,
 /// float, string, object, array, any_number or value. The from_ function returns
 /// optional<T>; object, array and value use supported C++ representation types.
-/// If several categories are provided, the first in the order above is used.
+/// Defining more than one conversion category is a compile-time error.
 /// Custom conversion precedes wrappers; native scalar and date types keep their normal conversion.
 /// String functions also customize table keys. Key collisions are errors.
 /// any_number uses JSON-style decimal syntax and TOML int64/double values;

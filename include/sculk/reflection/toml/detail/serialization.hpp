@@ -103,7 +103,8 @@ std::expected<node, std::string> write(const T& value, const serialization_optio
         else if constexpr (std::same_as<V, ::toml::offset_datetime>) result.as_offset_datetime_fmt(std::nothrow).subsecond_precision = 9;
         return result;
     } else if constexpr (
-        traits::sequence_traits<V>::value || traits::vector_bool_traits<V>::value || traits::tuple_traits<V>::value || extended::sequence<V>
+        traits::sequence_traits<V>::value || traits::vector_bool_traits<V>::value || traits::tuple_traits<V>::value
+        || traits::valarray_traits<V>::value || extended::sequence<V>
     ) {
         node::array_type                 items;
         std::expected<void, std::string> status;
@@ -115,7 +116,12 @@ std::expected<node, std::string> write(const T& value, const serialization_optio
             else items.push_back(std::move(*child));
         };
         if constexpr (traits::tuple_traits<V>::value) std::apply([&](const auto&... items_) { (append(items_), ...); }, value);
-        else
+        else if constexpr (traits::valarray_traits<V>::value) {
+            for (std::size_t i = 0; i < value.size(); ++i) {
+                // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access) -- i is bounded by size().
+                append(value[i]);
+            }
+        } else
             for (const auto& item : value) {
                 if constexpr (traits::vector_bool_traits<V>::value) append(static_cast<bool>(item));
                 else append(item);

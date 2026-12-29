@@ -7,8 +7,6 @@
 
 #pragma once
 
-#include <cstdint>
-
 namespace sculk::reflection::yaml {
 
 /** @brief Configure YAML serialization. */
@@ -35,21 +33,6 @@ struct deserialization_options {
     bool check_missing_fields = false;
     /// @brief Match enum names case-sensitively.
     bool enum_cast_case_sensitive = false;
-};
-
-/** @brief Configure file loading and optional rewriting. */
-struct load_options {
-    enum class policy : std::uint8_t {
-        always_rewrite    = 0,
-        rewrite_on_format = 1,
-        rewrite_on_error  = 2,
-        never_rewrite     = 3,
-    };
-
-    deserialization_options deserialize{};
-    serialization_options   serialize{};
-    bool                    create_if_missing = true;
-    policy                  rewrite_condition = policy::always_rewrite;
 };
 
 } // namespace sculk::reflection::yaml

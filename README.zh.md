@@ -109,17 +109,18 @@ int main() {
 各格式分别提供 `serialization_options` 和 `deserialization_options`。JSON 默认使用数字
 表示枚举并输出紧凑文本，可用 `enum_cast_prefer_string`、`indent` 和 `ensure_ascii`
 调整；JSONC、YAML 和 TOML 默认优先使用枚举名称。
-显式传入 `json::load_options` 或 `yaml::load_options` 可使用与 JSONC 类似的创建和回写
-策略；默认 `always_rewrite` 可能替换无效输入。不传该选项的简单加载接口只读文件。
+所有格式的 `load_file` 都只读取，不会创建或改写输入文件；文件不存在、解析失败或字段转换失败时返回错误。
+只有显式调用 `save_file` 才会写入或创建文件。
 
 该适配层支持基础类型、聚合类型、包装类型、optional、variant、tuple、pair 及符合接口要求的
-序列和关联容器。映射键可以双向转换为字符串。可特化 `json::serializer<T>` 指定自定义类型
-的表示，其 `to_string` 和 `from_string` 也可用于映射键。JSON 不保留注释。
+序列和关联容器，包括 `std::forward_list` 和 `std::valarray`。映射键可以双向转换为字符串；
+自定义 serializer 的字符串转换优先于隐式字符串转换。可特化 `json::serializer<T>` 指定自定义
+类型的一种表示；同时定义多个转换对会导致编译错误。JSON 不保留注释。
 
 ## JSON with Comments
 
 JSONC 面向需要处理注释的配置文件，支持 `annotated` 注释、字段名格式化、
-自定义 `jsonc::serializer<T>` 以及可配置的解析与回写行为。
+自定义 `jsonc::serializer<T>` 以及可配置的解析与回写行为。同一特化定义多个有效的双向转换类别会导致编译错误。
 
 ```cpp
 #include <sculk/reflection/jsonc/reflection.hpp>
@@ -133,12 +134,7 @@ struct Config {
 
 int main() {
     Config config{};
-    sculk::reflection::jsonc::load_options options{};
-    options.rewrite_condition =
-        sculk::reflection::jsonc::load_options::policy::never_rewrite;
-    options.create_if_missing = false;
-
-    auto result = sculk::reflection::jsonc::load_file(config, "config.jsonc", options);
+    auto result = sculk::reflection::jsonc::load_file(config, "config.jsonc");
     if (!result) {
         std::cerr << result.error() << '\n';
         return 1;
@@ -146,20 +142,25 @@ int main() {
 }
 ```
 
-`jsonc::serialize` 返回 libjsonc 文档，`jsonc::deserialize` 从该文档读取；
-`load_file` 和 `save_file` 读写文件。启用注释处理时，保存可以合并已有文档的注释。
-
-**注意：**`jsonc::load_options::rewrite_condition` 默认为 `always_rewrite`。加载失败时，
-无效文件可能被当前值重写。若加载时不能修改文件，请设置为 `never_rewrite`。
-`save_file` 是主动写入，不受此加载策略控制。
+JSONC 与其他格式一样，`jsonc::serialize` 返回 JSONC 文本，`jsonc::deserialize`
+接收文本，`jsonc::parse<T>` 可直接解析为新对象。所有格式都支持将序列化结果写入
+调用者提供的 `std::string`，也保留返回新字符串的 `serialize(value)`。
+需要直接操作 libjsonc 文档树时，使用 `serialize_document` 和 `deserialize_document`；
+`load_file` 和 `save_file` 处理文件。加载只读；保存时读取并合并旧文档注释后再写入。
+已有键的注释以文件为准，包括“没有注释”的状态；旧文档无法解析或无法安全合并时，保存报错且不替换原文件。
+纯 JSON 没有注释，因此不执行注释合并。
 
 ## YAML
 
 包含 `<sculk/reflection/yaml/reflection.hpp>`，使用 `yaml::parse<T>`、
 `yaml::deserialize`、`yaml::serialize`、`yaml::load_file` 或 `yaml::save_file`。
 适配层支持聚合类型、`renamed`、`annotated`、`ranged`、`dispatcher`、枚举、基础类型、
-字符串、optional、variant、tuple、pair 及符合接口要求的序列和关联容器；映射键支持双向
-转换为字符串的类型。可特化 `yaml::serializer<T>` 进行自定义转换。
+字符串、optional、variant、tuple、pair 及符合接口要求的序列和关联容器，包括
+`std::forward_list` 和 `std::valarray`。映射键使用 YAML 原生节点，因此支持范围内的标量、
+序列和聚合类型都可直接作为键，无需字符串化；自定义键按其 serializer 声明的表示进行读写。
+重复键检查和注释回写按 YAML 1.2 Core Schema 匹配键：`0xB` 和 `11` 是同一个整数键，
+而 `"11"` 是字符串键。
+可特化 `yaml::serializer<T>`，但只能定义一种转换类别，否则编译失败。
 
 ```cpp
 #include <sculk/reflection/yaml/reflection.hpp>
@@ -210,7 +211,8 @@ YAML 输入解析别名和合并键，支持与目标类型兼容的标准标量
 数组、映射、tuple、pair、枚举、`optional`、`variant` 以及 `renamed`、`annotated`、
 `ranged`、`dispatcher`。日期时间使用 toml11 的 `toml::local_date`、
 `toml::local_time`、`toml::local_datetime` 和 `toml::offset_datetime`。
-支持符合接口要求的序列和关联容器，可特化 `toml::serializer<T>` 进行自定义转换。
+支持符合接口要求的序列和关联容器，包括 `std::forward_list` 和 `std::valarray`；自定义键字符串
+转换优先于隐式字符串转换。可特化 `toml::serializer<T>`，但只能定义一种转换类别，否则编译失败。
 
 ```cpp
 #include <sculk/reflection/toml/reflection.hpp>
@@ -253,7 +255,7 @@ TOML 没有 null：缺失的 optional 重置，包含 `std::monostate` 的缺失
 保存已有文件时按键和未改变的数组元素匹配注释，对象元素还可按位置匹配。已有键的注释以文件
 为准，包括无注释的情况；无法安全保留注释时返回错误而不覆盖文件。回写可能规范化格式。
 对于 `[[array-of-tables]]`，若序列有 `annotated` 而元素没有，则首个表头的注释读取为
-序列注释。简单加载接口只读文件；`load_options` 提供创建和回写策略，默认 `always_rewrite`。
+序列注释。加载只读；保存时尽可能保留文件中的注释，无法安全保留时返回错误且不覆盖原文件。
 
 ## Properties
 
@@ -298,9 +300,12 @@ int main() {
 所以 `optional<string>` 无法区分空字符串和空值。variant 遇空值时优先选择 monostate；
 其他情况按声明顺序尝试，不写入类型标记，有歧义时不能保证回读类型不变。
 
-读取并回写有效文件时保留键注释、尾部注释和未知键；用户删除的注释不会被默认注释覆盖。
-新建文件使用 `annotated` 的默认注释。回写可能规范化属性格式。`load_options` 默认
-`always_rewrite`，可能替换语法错误的输入；使用 `never_rewrite` 可禁止回写。
+保存时以对象的键和值为准，删除旧文件中的未知键。开启注释合并时，匹配键的注释和文件尾部
+注释以文件为准，包括无注释状态；用户删除的注释不会被默认注释覆盖。新键使用对象的
+`annotated` 注释。设置 `properties::serialization_options::keep_extra_comments` 为 `false`
+时只使用对象注释，设置 `ignore_comments` 时不输出任何注释；与其他可注释格式一致，
+这两种情况都不读取或解析旧文件。开启合并时若旧文件格式错误，保存失败且不覆盖原文件。
+保存可能规范化属性格式，加载始终只读。
 前导空白后的 `#` 或 `!` 开始独立注释行；键值行中的 `#` 和 `!` 是值的一部分，不是行尾
 注释。独立注释及空行归属于下一个键，最后一个键之后的注释归文件尾部。重复键回写时合并为
 一个键，重复条目前的注释会合并保留。反序列化字段失败时不会覆盖该字段的已有注释。
@@ -317,7 +322,13 @@ int main() {
 保留失败前的值，会复制已有 optional、序列和 tuple，因此这些值需要可复制构造和移动赋值；
 JSONC 的 tuple 也有相同要求。
 
-四种格式的转换与文件接口都允许传入自定义字段名格式化器：接收 `std::string_view`，
+五种格式都提供基于文本的 `serialize`、`deserialize`、`parse<T>`、`load_file` 和 `save_file`，
+并支持将序列化内容写入已有字符串缓冲区。JSONC 另提供显式的文档树接口；YAML 另有
+`parse_all` 和 `serialize_all` 处理多文档流，`serialize_all` 也支持写入已有字符串缓冲区。
+所有格式的 `load_file(value, path)` 都只读；文件不存在时返回错误。只有显式调用
+`save_file` 才会写入或创建文件。
+
+五种格式的转换与文件接口都允许传入自定义字段名格式化器：接收 `std::string_view`，
 返回字符串，递归作用于反射字段，但不改变映射键；`renamed` 使用显式指定的名称。
 JSON 和 YAML 会对格式化后的字段名冲突返回错误。例如：
 
@@ -325,21 +336,13 @@ JSON 和 YAML 会对格式化后的字段名冲突返回错误。例如：
 auto format = [](std::string_view key) { return "cfg_" + std::string(key); };
 auto text = sculk::reflection::json::serialize(config, format);
 auto result = sculk::reflection::json::load_file(config, "config.json", format,
-    sculk::reflection::json::deserialization_options{},
-    [](std::string_view invalid_input) { /* 保存或报告原始输入 */ });
+    sculk::reflection::json::deserialization_options{});
 auto saved = sculk::reflection::json::save_file(config, "config.json", format,
-    sculk::reflection::json::serialization_options{},
-    [](std::string_view diagnostic) { /* 报告错误 */ });
+    sculk::reflection::json::serialization_options{});
 ```
 
-加载回调在非空原文解析或转换失败时接收原文；无论是否回写（包括 `never_rewrite`），
-都在回写前调用。文件不存在、空输入、I/O 或回写失败时不调用加载回调，所有错误仍需
-检查返回的 `std::expected`。保存回调在序列化、合并或 I/O 失败时接收返回的错误诊断；
-也可以向任一文件操作传入接受 `(std::string_view diagnostic,
-std::optional<std::string_view> input)` 的回调，处理包括文件 I/O 和回写在内的所有错误。
-加载时只要成功读取文件就提供原文（即使为空）；保存错误或读取失败时原文为空。
-如果解析失败后回写也失败，回调会调用两次。视图仅在回调期间有效，需要时应复制；
-回调抛出的异常向上传播。
+文件操作返回 `result_t<void>`；检查返回结果，并使用 `error_info::code()` 和
+`error_info::message()` 处理错误。若需在加载失败后检查原始输入，请单独读取文件。
 
 普通聚合字段无需注册。简单聚合类型最多支持 100 个字段，不支持基类、C 数组、引用字段、
 位字段或联合体。可移植的字段名提取要求类型具有外部链接；局部类型或匿名命名空间中的类型
@@ -348,7 +351,30 @@ std::optional<std::string_view> input)` 的回调，处理包括文件 I/O 和�
 枚举名称通过编译器签名提取，可使用 `sculk::reflection::enum_traits` 自定义。
 不同格式支持的包装类型和容器有所区别，详见各格式章节。
 
-公开转换和文件接口返回 `std::expected`，使用结果前应先检查。反序列化失败时目标对象可能
+公开转换和文件接口返回 `sculk::reflection::result_t<T>`，即
+`std::expected<T, sculk::reflection::error_info>`。应使用 `error_info::code()` 按跨格式稳定错误码分支，
+并使用 `error_info::message()` 获取人类可读诊断。成功时不返回值的操作可用 `result_t<>` 表示，等同于 `result_t<void>`。
+`error_info::details()` 可逐项取得错误的 `code`、`path` 和 `message`。所有格式的路径统一使用
+RFC 6901 JSON Pointer，例如 `/server/ports/1` 表示数组元素；键中的 `/` 转义为 `~1`，
+`~` 转义为 `~0`，空路径表示根节点。只有一个错误时，汇总错误码保留具体语义；
+多个错误时汇总码为 `conversion_error`，每项仍保留自己的细分码。
+`type_mismatch` 表示输入节点类型不兼容，`invalid_value` 表示标量无效或自定义转换拒绝值，
+`value_out_of_range` 表示合法数值无法由目标类型表示。Properties 的值本身都是文本，
+因此无效数字文本属于 `invalid_value`，而不是节点类型不匹配。例如：
+
+```cpp
+if (!result) {
+    for (const auto& issue : result.error().details()) {
+        if (issue.code == sculk::reflection::error_code::missing_field) {
+            std::cerr << "Missing: " << issue.path << '\n';
+        } else {
+            std::cerr << issue.path << ": " << issue.message << '\n';
+        }
+    }
+}
+```
+
+使用结果前应先检查。反序列化失败时目标对象可能
 已被部分修改。libjsonc 使用 `JSONC_USE_EXPECTED`；共享 libjsonc 类型的所有翻译单元必须
 使用一致配置。本库不依赖异常处理普通错误，也不捕获分配异常和用户回调异常。
 

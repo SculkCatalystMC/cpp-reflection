@@ -255,7 +255,7 @@ endif()
 if(REFLECTION_BUILD_TESTS)
     include(CTest)
     enable_testing()
-    add_executable(reflection_tests test/main.cpp test/test_properties.cpp)
+    add_executable(reflection_tests test/main.cpp test/test_properties.cpp test/test_contracts.cpp)
 
     target_include_directories(reflection_tests PRIVATE test)
     target_link_libraries(reflection_tests PRIVATE reflection::reflection)

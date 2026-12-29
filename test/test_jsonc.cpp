@@ -12,6 +12,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <iterator>
 #include <limits>
 #include <list>
 #include <map>
@@ -150,6 +151,9 @@ struct JsoncNestedErrors {
     std::tuple<int, int> pair{3, 4};
     int                  last{5};
 };
+struct JsoncEscapedPath {
+    r::renamed<std::vector<int>, "a/b~c"> values;
+};
 struct JsoncWrapperErrors {
     r::annotated<int, "original"> annotated{4};
     r::dispatcher<int, Listener>  dispatched{5};
@@ -262,7 +266,7 @@ void round_trip() {
     input.json_objects.emplace_back();
     // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access) -- object subscript inserts a key.
     input.json_objects.back()["value"] = 13;
-    auto encoded                       = j::serialize<O, A>(input);
+    auto encoded                       = j::serialize_document<O, A>(input);
     CHECK(encoded.has_value());
     if (!encoded) { return; }
     auto text = encoded->dump();
@@ -275,14 +279,14 @@ void round_trip() {
     Settings result;
     result.values.clear();
     result.labels.clear();
-    auto decoded = j::deserialize<O, A>(result, *parsed);
+    auto decoded = j::deserialize_document<O, A>(result, *parsed);
     CHECK(decoded.has_value());
     if (!decoded) {
-        std::cerr << decoded.error() << '\n';
+        std::cerr << decoded.error().message() << '\n';
         return;
     }
     Settings inferred;
-    CHECK(j::deserialize(inferred, *parsed));
+    CHECK(j::deserialize_document(inferred, *parsed));
     CHECK(*result.count == 5);
     CHECK(*result.name == "example");
     CHECK(result.values == input.values);
@@ -309,6 +313,36 @@ void round_trip() {
     if constexpr (A) { CHECK(result.count.has_comments()); }
 }
 
+void text_conversion() {
+    Settings input;
+    auto     encoded = j::serialize(input);
+    CHECK(encoded);
+    if (!encoded) return;
+    CHECK(encoded->find("\"count\"") != std::string::npos);
+    auto parsed = j::parse<Settings>(*encoded);
+    CHECK(parsed && *parsed->count == *input.count && parsed->values == input.values);
+
+    std::string output = "previous value";
+    CHECK(j::serialize(input, output));
+    CHECK(output == *encoded);
+
+    const std::string invalid_utf8(1, static_cast<char>(0xff));
+    CHECK(!j::serialize(invalid_utf8, output));
+    CHECK(output == *encoded);
+
+    auto document = j::serialize_document(input);
+    CHECK(document);
+    if (document) {
+        Settings from_document;
+        CHECK(j::deserialize_document(from_document, *document));
+        CHECK(*from_document.count == *input.count);
+    }
+
+    Settings from_text;
+    CHECK(j::deserialize(from_text, "// settings\n{\"count\": 9}"));
+    CHECK(*from_text.count == 9);
+}
+
 template <bool O, bool A>
 void nested_round_trip() {
     using J = j::detail::basic_jsonc<!O, A>;
@@ -326,7 +360,7 @@ void nested_round_trip() {
     input.optional = input.primary;
     j::serialization_options opts;
     opts.keep_null = true;
-    auto encoded   = j::serialize<O, A>(input, opts);
+    auto encoded   = j::serialize_document<O, A>(input, opts);
     CHECK(encoded);
     if (!encoded) { return; }
     auto text = encoded->dump();
@@ -346,10 +380,10 @@ void nested_round_trip() {
     CHECK(expected && *parsed == *expected);
 
     NestedConfig result;
-    auto         decoded = j::deserialize<O, A>(result, *parsed);
+    auto         decoded = j::deserialize_document<O, A>(result, *parsed);
     CHECK(decoded);
     if (!decoded) {
-        std::cerr << decoded.error() << '\n';
+        std::cerr << decoded.error().message() << '\n';
         return;
     }
     CHECK(*result.primary.host == "primary");
@@ -375,12 +409,14 @@ void nested_round_trip() {
     if (invalid) {
         NestedConfig target;
         target.replicas.push_back(input.primary);
-        auto failure = j::deserialize<O, A>(target, *invalid);
+        auto failure = j::deserialize_document<O, A>(target, *invalid);
         CHECK(!failure);
         if (!failure) {
-            CHECK(failure.error().find("replicas") != std::string::npos);
-            CHECK(failure.error().find("index 1") != std::string::npos);
-            CHECK(failure.error().find("priority") != std::string::npos);
+            CHECK(failure.error().details().size() == 1);
+            if (failure.error().details().size() == 1) {
+                CHECK(failure.error().details().front().code == r::error_code::type_mismatch);
+                CHECK(failure.error().details().front().path == "/replicas/1/priority");
+            }
         }
         CHECK(target.replicas.size() == 1 && *target.replicas.front().host == "primary");
     }
@@ -388,10 +424,10 @@ void nested_round_trip() {
 
 void sort_key_options() {
     JsoncSortConfig input;
-    auto            defaults                = j::serialize(input);
-    auto            unsorted                = j::serialize<false>(input);
-    auto            sorted                  = j::serialize<true>(input);
-    auto            sorted_without_comments = j::serialize<true, false>(input);
+    auto            defaults                = j::serialize_document(input);
+    auto            unsorted                = j::serialize_document<false>(input);
+    auto            sorted                  = j::serialize_document<true>(input);
+    auto            sorted_without_comments = j::serialize_document<true, false>(input);
     CHECK(defaults && unsorted && sorted && sorted_without_comments);
     if (!defaults || !unsorted || !sorted || !sorted_without_comments) { return; }
     auto default_text     = defaults->dump(-1);
@@ -406,15 +442,15 @@ void sort_key_options() {
     JsoncSortConfig inferred;
     JsoncSortConfig explicit_order;
     auto            formatter = [](std::string_view name) { return name; };
-    CHECK(j::deserialize(inferred, *sorted));
-    CHECK(j::deserialize(inferred, *sorted, formatter));
-    CHECK(j::deserialize<true>(explicit_order, *sorted));
-    CHECK(j::deserialize<true>(explicit_order, *sorted, formatter));
-    CHECK(j::deserialize<false>(explicit_order, *unsorted));
-    CHECK((j::deserialize<true, false>(explicit_order, *sorted_without_comments)));
-    CHECK(j::deserialize<true>(explicit_order, *sorted_without_comments));
-    CHECK(j::deserialize(inferred, *sorted_without_comments));
-    auto formatted = j::serialize<true>(input, formatter);
+    CHECK(j::deserialize_document(inferred, *sorted));
+    CHECK(j::deserialize_document(inferred, *sorted, formatter));
+    CHECK(j::deserialize_document<true>(explicit_order, *sorted));
+    CHECK(j::deserialize_document<true>(explicit_order, *sorted, formatter));
+    CHECK(j::deserialize_document<false>(explicit_order, *unsorted));
+    CHECK((j::deserialize_document<true, false>(explicit_order, *sorted_without_comments)));
+    CHECK(j::deserialize_document<true>(explicit_order, *sorted_without_comments));
+    CHECK(j::deserialize_document(inferred, *sorted_without_comments));
+    auto formatted = j::serialize_document<true>(input, formatter);
     CHECK(formatted);
     if (formatted) {
         auto formatted_text = formatted->dump(-1);
@@ -430,13 +466,11 @@ void sort_key_options() {
     auto file = r::file_utils::read_file(path);
     CHECK(file && *file && sorted_text && **file == *sorted_text);
     JsoncSortConfig loaded;
-    j::load_options load_opts;
-    load_opts.serialize = opts;
-    CHECK((j::load_file<true, false>(loaded, path, load_opts)));
+    CHECK((j::load_file<true, false>(loaded, path, j::deserialization_options{})));
     CHECK(loaded.z == input.z && loaded.nested.zz == input.nested.zz && loaded.a == input.a);
-    CHECK((j::load_file<false, false>(loaded, path, load_opts)));
+    CHECK((j::load_file<false, false>(loaded, path)));
     file = r::file_utils::read_file(path);
-    CHECK(file && *file && default_text && **file == *default_text);
+    CHECK(file && *file && sorted_text && **file == *sorted_text);
     std::error_code ec;
     std::filesystem::remove(path, ec);
     CHECK(!ec);
@@ -445,7 +479,7 @@ void sort_key_options() {
 void nested_options() {
     using J = sculk::jsonc::ordered_jsonc;
     NestedConfig input;
-    auto         defaults = j::serialize(input);
+    auto         defaults = j::serialize_document(input);
     CHECK(defaults);
     if (defaults) {
         auto present = defaults->contains("optional");
@@ -456,14 +490,14 @@ void nested_options() {
     CHECK(document);
     if (document) {
         NestedConfig result;
-        auto         decoded = j::deserialize(result, *document);
+        auto         decoded = j::deserialize_document(result, *document);
         CHECK(decoded);
         CHECK(*result.primary.limit == 100);
         CHECK(*result.primary.trigger == 12 && result.primary.trigger.listener().calls == 1);
 
         j::deserialization_options strict;
         strict.check_missing_fields = true;
-        CHECK(!j::deserialize(result, *document, strict));
+        CHECK(!j::deserialize_document(result, *document, strict));
     }
 }
 
@@ -473,27 +507,27 @@ void null_and_unknown_options() {
     CHECK(missing);
     if (!missing) return;
     JsoncPolicies result;
-    CHECK(j::deserialize(result, *missing));
+    CHECK(j::deserialize_document(result, *missing));
     CHECK(result.number == 42 && !result.optional && !result.annotated_optional.storage());
     j::deserialization_options strict;
     strict.check_unknown_fields = true;
-    CHECK(!j::deserialize(result, *missing, strict));
+    CHECK(!j::deserialize_document(result, *missing, strict));
     auto empty = J::parse_full("{}");
     CHECK(empty);
     if (!empty) return;
     strict.check_unknown_fields = false;
     strict.check_missing_fields = true;
     JsoncOnlyOptional wrapped;
-    CHECK(j::deserialize(wrapped, *empty, strict));
+    CHECK(j::deserialize_document(wrapped, *empty, strict));
     CHECK(!wrapped.value.storage());
-    auto omitted = j::serialize(result);
+    auto omitted = j::serialize_document(result);
     CHECK(omitted);
     if (!omitted) return;
     auto present = omitted->contains("optional");
     CHECK(present && !*present);
     j::serialization_options keep;
     keep.keep_null = true;
-    auto retained  = j::serialize(result, keep);
+    auto retained  = j::serialize_document(result, keep);
     CHECK(retained);
     if (retained) {
         // JSONC object access returns an expected and is checked below.
@@ -507,6 +541,13 @@ void sequence_comments() {
     const std::filesystem::path path = "reflection-test-sequence-comments.jsonc";
     CHECK(!std::filesystem::exists(path));
     if (std::filesystem::exists(path)) return;
+    constexpr std::string_view trailing_comma_input = "{\n // retained\n \"ports\": [80,],\n}\n";
+    CHECK(r::file_utils::write_file(path, trailing_comma_input));
+    JsoncCommentedArray trailing_comma_value;
+    trailing_comma_value.ports.storage().push_back(80);
+    CHECK(j::save_file(trailing_comma_value, path));
+    auto trailing_comma_content = r::file_utils::read_file(path);
+    CHECK(trailing_comma_content && *trailing_comma_content && (**trailing_comma_content).find("retained") != std::string::npos);
     constexpr std::string_view input = "{\n \"ports\": [\n // first port\n 80,\n // second port\n 443\n ] // all ports\n}\n";
     CHECK(r::file_utils::write_file(path, input));
     JsoncCommentedArray value;
@@ -525,9 +566,7 @@ void sequence_comments() {
     constexpr std::string_view object_input = "{ \"items\": [ { // item\n // value comment\n \"value\": 1 } ] }";
     CHECK(r::file_utils::write_file(path, object_input));
     JsoncCommentedObjects objects;
-    j::load_options       options;
-    options.rewrite_condition = j::load_options::policy::never_rewrite;
-    CHECK(j::load_file(objects, path, options));
+    CHECK(j::load_file(objects, path));
     if (!objects.items.empty()) {
         *objects.items.front().value = 2;
         CHECK(j::save_file(objects, path));
@@ -542,7 +581,7 @@ void sequence_comments() {
 template <bool O, bool A>
 void merge_integration() {
     using J             = j::detail::basic_jsonc<!O, A>;
-    auto encoded        = j::serialize<O, A>(PatchSettings{});
+    auto encoded        = j::serialize_document<O, A>(PatchSettings{});
     auto patch          = J::parse_full(R"({"nested":{"x":null,"y":9},"values":[3],"optional":null})");
     auto expected_patch = J::parse_full(R"({"nested":{"y":9},"values":[3]})");
     CHECK(encoded && patch && expected_patch);
@@ -552,7 +591,7 @@ void merge_integration() {
     merged.merge_patch(*patch);
     CHECK(merged == *expected_patch);
     PatchSettings patched;
-    auto          result = j::deserialize<O, A>(patched, merged);
+    auto          result = j::deserialize_document<O, A>(patched, merged);
     CHECK(result.has_value());
     CHECK(patched.nested.x == 1 && patched.nested.y == 9);
     CHECK(patched.values == std::vector<int>{3});
@@ -576,9 +615,9 @@ void errors() {
     CHECK(!r::string_utils::str_to_num<long double>(""));
     CHECK(!r::string_utils::str_to_num<long double>("1.25x"));
     CHECK(!r::string_utils::str_to_num<long double>("1e99999"));
-    auto invalid_number = j::serialize(NumberText{"not a number"});
+    auto invalid_number = j::serialize_document(NumberText{"not a number"});
     CHECK(!invalid_number);
-    CHECK(!j::serialize(std::numeric_limits<double>::infinity()));
+    CHECK(!j::serialize_document(std::numeric_limits<double>::infinity()));
     r::annotated<ThrowingValue> throwing;
     bool                        propagated = false;
     try {
@@ -587,7 +626,7 @@ void errors() {
     CHECK(propagated);
     propagated = false;
     try {
-        auto result = j::serialize(ThrowingNumber{});
+        auto result = j::serialize_document(ThrowingNumber{});
         CHECK(!result);
     } catch (const std::bad_alloc&) { propagated = true; }
     CHECK(propagated);
@@ -598,54 +637,62 @@ void errors() {
     auto overflow = J::parse_full("999999999999999999999999999999");
     CHECK(overflow.has_value());
     if (overflow) {
-        CHECK(!j::deserialize(number, *overflow));
+        CHECK(!j::deserialize_document(number, *overflow));
         CHECK(number == 11);
     }
     auto     negative        = J::parse_full("-1");
     unsigned unsigned_number = 9;
     if (negative) {
-        CHECK(!j::deserialize(unsigned_number, *negative));
+        CHECK(!j::deserialize_document(unsigned_number, *negative));
         CHECK(unsigned_number == 9);
     }
     auto                         wrong = J::parse_full("\"not a number\"");
     r::dispatcher<int, Listener> dispatch{4};
     if (wrong) {
-        CHECK(!j::deserialize(dispatch, *wrong));
+        CHECK(!j::deserialize_document(dispatch, *wrong));
         CHECK(dispatch.listener().calls == 0);
     }
     auto valid = J::parse_full("12");
     if (valid) {
-        CHECK(j::deserialize(dispatch, *valid));
+        CHECK(j::deserialize_document(dispatch, *valid));
         CHECK(dispatch.listener().calls == 1);
     }
     auto             array = J::parse_full("[1,\"bad\"]");
     std::vector<int> values{42};
     if (array) {
-        CHECK(!j::deserialize(values, *array));
+        CHECK(!j::deserialize_document(values, *array));
         CHECK(values == std::vector<int>{42});
     }
     auto     object = J::parse_full(R"({"values": [1,"bad"]})");
     Settings settings;
     if (object) {
-        auto result = j::deserialize(settings, *object);
+        auto result = j::deserialize_document(settings, *object);
         CHECK(!result);
-        if (!result) { CHECK(result.error().find("values") != std::string::npos); }
+        if (!result) { CHECK(result.error().message().find("values") != std::string::npos); }
     }
     auto                       collision = J::parse_full(R"({"1":"a","01":"b"})");
     std::map<int, std::string> map{
         {7, "unchanged"}
     };
     if (collision) {
-        CHECK(!j::deserialize(map, *collision));
+        auto collision_result = j::deserialize_document(map, *collision);
+        CHECK(!collision_result);
+        if (!collision_result) {
+            CHECK(collision_result.error().details().size() == 1);
+            if (collision_result.error().details().size() == 1) {
+                CHECK(collision_result.error().details().front().code == r::error_code::duplicate_key);
+                CHECK(collision_result.error().details().front().path == "/01");
+            }
+        }
         CHECK(map.size() == 1 && map.at(7) == "unchanged");
     }
     auto same_name = [](std::string_view) -> std::string { return "duplicate"; };
-    CHECK(!j::serialize(settings, same_name));
+    CHECK(!j::serialize_document(settings, same_name));
     auto one_key = J::parse_full("{\"duplicate\": 1}");
     if (one_key) {
         auto two_names = [](std::string_view) -> std::string { return "duplicate"; };
         Two  two;
-        CHECK(!j::deserialize(two, *one_key, two_names));
+        CHECK(!j::deserialize_document(two, *one_key, two_names));
     }
     r::ranged<double> negative_range{-2.0};
     CHECK(*negative_range == -2.0);
@@ -659,11 +706,19 @@ void aggregate_errors_and_monostate() {
     auto                  input = J::parse_full(R"({"first":"bad","second":100,"third":"bad","choice":null})");
     CHECK(input);
     if (!input) return;
-    auto result = j::deserialize(value, *input);
+    auto result = j::deserialize_document(value, *input);
     CHECK(!result);
     if (!result) {
-        CHECK(result.error().find("first") != std::string::npos);
-        CHECK(result.error().find("third") != std::string::npos);
+        CHECK(result.error().message().find("first") != std::string::npos);
+        CHECK(result.error().message().find("third") != std::string::npos);
+        CHECK(result.error().code() == r::error_code::conversion_error);
+        CHECK(result.error().details().size() == 2);
+        if (result.error().details().size() == 2) {
+            CHECK(result.error().details().front().code == r::error_code::type_mismatch);
+            CHECK(result.error().details().front().path == "/first");
+            CHECK(result.error().details().back().code == r::error_code::type_mismatch);
+            CHECK(result.error().details().back().path == "/third");
+        }
     }
     CHECK(value.first == 11 && value.second == 100 && value.third == 33);
     auto strict_input = J::parse_full(R"({"first":"bad","second":100,"third":"bad","unknown":1})");
@@ -671,11 +726,34 @@ void aggregate_errors_and_monostate() {
     j::deserialization_options strict;
     strict.check_unknown_fields = true;
     if (strict_input) {
-        auto strict_errors = j::deserialize(value, *strict_input, strict);
+        auto strict_errors = j::deserialize_document(value, *strict_input, strict);
         CHECK(
-            !strict_errors && strict_errors.error().find("first") != std::string::npos && strict_errors.error().find("third") != std::string::npos
-            && strict_errors.error().find("unknown") != std::string::npos
+            !strict_errors && strict_errors.error().message().find("first") != std::string::npos
+            && strict_errors.error().message().find("third") != std::string::npos
+            && strict_errors.error().message().find("unknown") != std::string::npos
+            && !strict_errors.error().details().empty()
+            && strict_errors.error().details().back().code == r::error_code::unknown_field
+            && strict_errors.error().details().back().path == "/unknown"
         );
+    }
+    strict.check_missing_fields = true;
+    auto strict_missing_input   = J::parse_full(R"({"extra":1})");
+    CHECK(strict_missing_input);
+    if (strict_missing_input) {
+        auto strict_missing = j::deserialize_document(value, *strict_missing_input, strict);
+        CHECK(!strict_missing);
+        if (!strict_missing) {
+            CHECK(strict_missing.error().code() == r::error_code::conversion_error);
+            CHECK(strict_missing.error().details().size() == 4);
+            if (strict_missing.error().details().size() == 4) {
+                CHECK(strict_missing.error().details().front().code == r::error_code::missing_field);
+                CHECK(strict_missing.error().details().front().path == "/first");
+                CHECK(std::next(strict_missing.error().details().begin())->path == "/second");
+                CHECK(std::next(strict_missing.error().details().begin(), 2)->path == "/third");
+                CHECK(strict_missing.error().details().back().code == r::error_code::unknown_field);
+                CHECK(strict_missing.error().details().back().path == "/extra");
+            }
+        }
     }
     CHECK(std::holds_alternative<std::monostate>(value.choice));
     CHECK(std::holds_alternative<std::monostate>(value.nullable));
@@ -683,9 +761,9 @@ void aggregate_errors_and_monostate() {
     auto missing = J::parse_full("{}");
     CHECK(missing);
     if (!missing) return;
-    CHECK(j::deserialize(value, *missing));
+    CHECK(j::deserialize_document(value, *missing));
     CHECK(std::holds_alternative<std::monostate>(value.choice));
-    auto output = j::serialize(value);
+    auto output = j::serialize_document(value);
     CHECK(output);
     if (output) {
         auto present = output->contains("choice");
@@ -695,17 +773,22 @@ void aggregate_errors_and_monostate() {
     auto              bad_nested = J::parse_full(R"({"nested":{"first":"bad","second":8},"pair":[10,"bad"],"last":9})");
     CHECK(bad_nested);
     if (bad_nested) {
-        auto nested_result = j::deserialize(nested, *bad_nested);
+        auto nested_result = j::deserialize_document(nested, *bad_nested);
         CHECK(!nested_result);
         if (!nested_result) {
-            CHECK(nested_result.error().find("nested") != std::string::npos);
-            CHECK(nested_result.error().find("pair") != std::string::npos);
+            CHECK(nested_result.error().message().find("nested") != std::string::npos);
+            CHECK(nested_result.error().message().find("pair") != std::string::npos);
+            CHECK(nested_result.error().details().size() == 2);
+            if (nested_result.error().details().size() == 2) {
+                CHECK(nested_result.error().details().front().path == "/nested/first");
+                CHECK(nested_result.error().details().back().path == "/pair/1");
+            }
         }
         JsoncWrapperErrors wrappers;
         auto               bad_wrappers = J::parse_full(R"({ /* changed */ "annotated": "bad", "dispatched": "bad", "last": 7 })");
         CHECK(bad_wrappers);
         if (bad_wrappers) {
-            CHECK(!j::deserialize(wrappers, *bad_wrappers));
+            CHECK(!j::deserialize_document(wrappers, *bad_wrappers));
             CHECK(*wrappers.annotated == 4 && wrappers.annotated.get_comments() == std::vector<std::string>{"original"});
             CHECK(*wrappers.dispatched == 5 && wrappers.dispatched.listener().calls == 0 && wrappers.last == 7);
         }
@@ -713,19 +796,33 @@ void aggregate_errors_and_monostate() {
         CHECK((nested.pair == std::tuple{3, 4}));
         CHECK(nested.last == 9);
     }
+    JsoncEscapedPath escaped_path;
+    auto             escaped_input = J::parse_full(R"({"a/b~c":[1,"bad"]})");
+    CHECK(escaped_input);
+    if (escaped_input) {
+        auto escaped_result = j::deserialize_document(escaped_path, *escaped_input);
+        CHECK(!escaped_result);
+        if (!escaped_result) {
+            CHECK(escaped_result.error().details().size() == 1);
+            if (escaped_result.error().details().size() == 1) {
+                CHECK(escaped_result.error().details().front().code == r::error_code::type_mismatch);
+                CHECK(escaped_result.error().details().front().path == "/a~1b~0c/1");
+            }
+        }
+    }
     std::variant<std::optional<int>, std::monostate> variant{12};
     auto                                             null = J::parse_full("null");
-    CHECK(null && j::deserialize(variant, *null) && std::holds_alternative<std::monostate>(variant));
+    CHECK(null && j::deserialize_document(variant, *null) && std::holds_alternative<std::monostate>(variant));
     std::variant<int, int> repeated;
     auto                   four = J::parse_full("4");
-    CHECK(four && j::deserialize(repeated, *four) && repeated.index() == 0);
+    CHECK(four && j::deserialize_document(repeated, *four) && repeated.index() == 0);
     std::map<std::string, std::variant<std::monostate, int>> entries;
     auto                                                     map_input = J::parse_full(R"({"empty":null,"number":3})");
-    CHECK(map_input && j::deserialize(entries, *map_input));
+    CHECK(map_input && j::deserialize_document(entries, *map_input));
     CHECK(entries.contains("empty") && std::holds_alternative<std::monostate>(entries.at("empty")));
     j::serialization_options keep;
     keep.keep_null  = true;
-    auto map_output = j::serialize(entries, keep);
+    auto map_output = j::serialize_document(entries, keep);
     CHECK(map_output && map_output->contains("empty") && *map_output->contains("empty"));
 
     const std::filesystem::path path = "reflection-errors-test.jsonc";
@@ -741,7 +838,7 @@ void aggregate_errors_and_monostate() {
         CHECK(parsed);
         if (parsed) {
             JsoncErrorAggregation loaded;
-            CHECK(j::deserialize(loaded, *parsed));
+            CHECK(!j::deserialize_document(loaded, *parsed));
             CHECK(loaded.first == 11 && loaded.second == 100 && loaded.third == 33);
         }
     }
@@ -768,9 +865,9 @@ void aggregate_tests() {
     std::size_t    count = 0;
     r::detail::aggregate::for_each_field_with_name(empty, [&](auto, auto&) { ++count; });
     CHECK(count == 0);
-    auto encoded_empty = j::serialize(empty);
+    auto encoded_empty = j::serialize_document(empty);
     CHECK(encoded_empty && encoded_empty->is_object());
-    if (encoded_empty) { CHECK(j::deserialize(empty, *encoded_empty)); }
+    if (encoded_empty) { CHECK(j::deserialize_document(empty, *encoded_empty)); }
 
     RequiredFields required{NonDefaultField{4}, 5};
     std::string    names;
@@ -839,22 +936,22 @@ void enum_tests() {
     CHECK(enum_to_str(partial) == "r|execute");
     CHECK(str_to_enum<PartialFlags>("r|execute") == partial);
     CHECK(!str_to_enum<PartialFlags>("r|"));
-    auto explicit_json = j::serialize(PartialFlags::both);
+    auto explicit_json = j::serialize_document(PartialFlags::both);
     CHECK(explicit_json);
     if (explicit_json) {
         auto text = explicit_json->get<std::string>();
         CHECK(text && *text == "both");
         PartialFlags decoded{};
-        CHECK(j::deserialize(decoded, *explicit_json));
+        CHECK(j::deserialize_document(decoded, *explicit_json));
         CHECK(decoded == PartialFlags::both);
     }
-    auto automatic_json = j::serialize(Overlay::third);
+    auto automatic_json = j::serialize_document(Overlay::third);
     CHECK(automatic_json);
     if (automatic_json) {
         auto text = automatic_json->get<std::string>();
         CHECK(text && *text == "third");
         Overlay decoded{};
-        CHECK(j::deserialize(decoded, *automatic_json));
+        CHECK(j::deserialize_document(decoded, *automatic_json));
         CHECK(decoded == Overlay::third);
     }
 
@@ -872,40 +969,40 @@ void enum_tests() {
     CHECK(enum_to_str(tiny) == "low|high");
     CHECK(str_to_enum<TinyFlags>("low|high") == tiny);
 
-    auto serialized = j::serialize(combined);
+    auto serialized = j::serialize_document(combined);
     CHECK(serialized.has_value());
     if (serialized) {
         auto text = serialized->get<std::string>();
         CHECK(text && *text == "read|high");
         Flags decoded{};
-        CHECK(j::deserialize(decoded, *serialized));
+        CHECK(j::deserialize_document(decoded, *serialized));
         CHECK(decoded == combined);
     }
 
-    auto unknown = j::serialize(Bounds::above);
+    auto unknown = j::serialize_document(Bounds::above);
     CHECK(unknown.has_value());
     if (unknown) {
         CHECK(unknown->is_number_integer());
         Bounds decoded{};
-        CHECK(j::deserialize(decoded, *unknown));
+        CHECK(j::deserialize_document(decoded, *unknown));
         CHECK(decoded == Bounds::above);
     }
     auto invalid_name = sculk::jsonc::ordered_jsonc::parse_full("\"above\"");
     CHECK(invalid_name.has_value());
     if (invalid_name) {
         Bounds decoded{};
-        CHECK(!j::deserialize(decoded, *invalid_name));
+        CHECK(!j::deserialize_document(decoded, *invalid_name));
     }
 
     std::map<Named, int> values{
         {Named::large,              1},
         {static_cast<Named>(12345), 2}
     };
-    auto object = j::serialize(values);
+    auto object = j::serialize_document(values);
     CHECK(object.has_value());
     if (object) {
         std::map<Named, int> decoded;
-        CHECK(j::deserialize(decoded, *object));
+        CHECK(j::deserialize_document(decoded, *object));
         CHECK(decoded == values);
     }
 }
@@ -915,22 +1012,19 @@ void files() {
     std::error_code             ec;
     std::filesystem::remove(path, ec);
     CHECK(!ec);
-    Settings        input;
-    j::load_options missing;
-    missing.create_if_missing = false;
-    CHECK(!j::load_file(input, path, missing));
+    Settings input;
+    auto     missing = j::load_file(input, path);
+    CHECK(!missing && missing.error().code() == r::error_code::file_not_found);
     CHECK(!std::filesystem::exists(path));
-    auto created = j::load_file(input, path);
+    auto created = j::save_file(input, path);
     CHECK(created.has_value());
     CHECK(std::filesystem::exists(path));
     *input.name = "updated";
     auto saved  = j::save_file(input, path);
     CHECK(saved.has_value());
     if (saved) {
-        Settings        output;
-        j::load_options opts;
-        opts.rewrite_condition = j::load_options::policy::never_rewrite;
-        auto loaded            = j::load_file(output, path, opts);
+        Settings output;
+        auto     loaded = j::load_file(output, path);
         CHECK(loaded.has_value());
         CHECK(*output.name == "updated");
         CHECK(output.number.value == input.number.value);
@@ -943,57 +1037,39 @@ void files() {
         auto after = r::file_utils::read_file(path);
         CHECK(original && after && *original == *after);
     }
+    CHECK(r::file_utils::write_file(path, R"({"count":5})"));
+    CHECK(j::save_file(Settings{}, path));
+    auto uncommented = r::file_utils::read_file(path);
+    CHECK(uncommented && *uncommented && (**uncommented).find("comment") == std::string::npos);
     {
         std::ofstream file(path, std::ios::binary | std::ios::trunc);
         file << "{\"count\": 1} trailing";
     }
-    j::load_options no_rewrite;
-    no_rewrite.rewrite_condition = j::load_options::policy::never_rewrite;
-    std::string invalid_input;
-    auto        invalid =
-        j::load_file(input, path, r::builtin_key_formatter::default_key_formatter, no_rewrite, [&](std::string_view text) { invalid_input = text; });
+    auto invalid = j::load_file(input, path);
     CHECK(!invalid);
-    CHECK(invalid_input == "{\"count\": 1} trailing");
-    std::string detailed_error, detailed_input;
-    bool        has_input        = false;
-    auto        detailed_handler = [&](std::string_view error, std::optional<std::string_view> text) {
-        detailed_error = error;
-        has_input      = text.has_value();
-        detailed_input = text ? std::string(*text) : std::string{};
-    };
-    auto detailed_read = j::load_file(input, path, no_rewrite, detailed_handler);
-    CHECK(!detailed_read && detailed_error == detailed_read.error() && has_input && detailed_input == "{\"count\": 1} trailing");
-    j::load_options missing_options;
-    missing_options.create_if_missing = false;
-    auto missing_read                 = j::load_file(input, path / "missing", missing_options, detailed_handler);
-    CHECK(!missing_read && detailed_error == missing_read.error() && !has_input);
-    auto write_error = j::save_file(input, path / "child", j::serialization_options{}, detailed_handler);
-    CHECK(!write_error && detailed_error == write_error.error() && !has_input);
-    double non_finite                         = std::numeric_limits<double>::infinity();
-    auto   failing_rewrite_options            = no_rewrite;
-    failing_rewrite_options.rewrite_condition = j::load_options::policy::always_rewrite;
-    auto failing_rewrite                      = j::load_file(non_finite, path, failing_rewrite_options, detailed_handler);
-    CHECK(!failing_rewrite && detailed_error == failing_rewrite.error() && has_input && detailed_input == "{\"count\": 1} trailing");
+    CHECK(invalid.error().code() == r::error_code::parse_error);
+    auto missing_read = j::load_file(input, path / "missing");
+    CHECK(!missing_read && missing_read.error().code() == r::error_code::file_not_found);
+    j::serialization_options no_comment_merge;
+    no_comment_merge.keep_extra_comments = false;
+    auto write_error                     = j::save_file(input, path / "child", no_comment_merge);
+    CHECK(!write_error && write_error.error().code() == r::error_code::file_write_failed && !write_error.error().message().empty());
+    double non_finite   = std::numeric_limits<double>::infinity();
+    auto   failing_save = j::save_file(non_finite, path);
+    CHECK(!failing_save && failing_save.error().code() == r::error_code::serialization_error);
     CHECK(r::file_utils::write_file(path, ""));
-    auto empty_read = j::load_file(input, path, no_rewrite, detailed_handler);
-    CHECK(!empty_read && detailed_error == empty_read.error() && has_input && detailed_input.empty());
+    auto empty_read = j::load_file(input, path);
+    CHECK(!empty_read && empty_read.error().code() == r::error_code::parse_error);
     CHECK(r::file_utils::write_file(path, "{\"count\": 1} trailing"));
-    if (!invalid) { CHECK(invalid.error().find("trailing") != std::string::npos); }
+    if (!invalid) { CHECK(invalid.error().message().find("trailing") != std::string::npos); }
     CHECK(!j::save_file(input, path));
     auto content = r::file_utils::read_file(path);
     CHECK(content && *content && (**content).find("trailing") != std::string::npos);
     CHECK(!j::save_file(input, path / "child"));
-    std::string diagnostic;
-    auto        invalid_save =
-        j::save_file(std::numeric_limits<double>::infinity(), path, j::serialization_options{}, [&](std::string_view error) { diagnostic = error; });
-    CHECK(!invalid_save && diagnostic == invalid_save.error());
-    std::string     failed_input;
-    j::load_options rewrite_error;
-    rewrite_error.rewrite_condition = j::load_options::policy::rewrite_on_error;
-    auto invalid_with_handler = j::load_file(input, path, r::builtin_key_formatter::default_key_formatter, rewrite_error, [&](std::string_view text) {
-        failed_input = text;
-    });
-    CHECK(!invalid_with_handler && failed_input == "{\"count\": 1} trailing");
+    auto invalid_save = j::save_file(std::numeric_limits<double>::infinity(), path);
+    CHECK(!invalid_save && invalid_save.error().code() == r::error_code::serialization_error);
+    auto after_failed_save = r::file_utils::read_file(path);
+    CHECK(after_failed_save && *after_failed_save && **after_failed_save == "{\"count\": 1} trailing");
     std::filesystem::remove(path, ec);
     CHECK(!ec);
     const std::filesystem::path directory = "reflection-test-directory";
@@ -1016,10 +1092,8 @@ void nested_files() {
     input.replicas.push_back(input.primary);
     CHECK(j::save_file(input, path));
 
-    NestedConfig    result;
-    j::load_options opts;
-    opts.rewrite_condition = j::load_options::policy::never_rewrite;
-    auto loaded            = j::load_file(result, path, opts);
+    NestedConfig result;
+    auto         loaded = j::load_file(result, path);
     CHECK(loaded);
     if (loaded) {
         CHECK(*result.primary.host == "file-host");
@@ -1035,6 +1109,7 @@ void nested_files() {
 
 int test_jsonc() {
     null_and_unknown_options();
+    text_conversion();
     sequence_comments();
     round_trip<true, true>();
     round_trip<true, false>();

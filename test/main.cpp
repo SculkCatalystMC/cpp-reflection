@@ -13,6 +13,8 @@
 #endif
 #endif
 #include "tests.hpp"
+#include <iostream>
+#include <string_view>
 
 #if !defined(REFLECTION_TEST_JSONC) && !defined(REFLECTION_TEST_JSON) && !defined(REFLECTION_TEST_YAML) && !defined(REFLECTION_TEST_TOML)
 #include "sculk/reflection/detail/aggregate.hpp"
@@ -31,21 +33,27 @@ int test_core() {
 #endif
 
 int main() {
-    if (int result = test_properties()) return result;
+    auto run = [](std::string_view name, int (*test)()) {
+        int result = test();
+        if (result) std::cerr << name << " failed with code " << result << '\n';
+        return result;
+    };
+    if (int result = run("contracts", test_contracts)) return result;
+    if (int result = run("properties", test_properties)) return result;
 #ifdef REFLECTION_TEST_JSONC
-    if (int result = test_jsonc()) return result;
+    if (int result = run("jsonc", test_jsonc)) return result;
 #endif
 #ifdef REFLECTION_TEST_JSON
-    if (int result = test_json()) return result;
+    if (int result = run("json", test_json)) return result;
 #endif
 #ifdef REFLECTION_TEST_YAML
-    if (int result = test_yaml()) return result;
+    if (int result = run("yaml", test_yaml)) return result;
 #endif
 #ifdef REFLECTION_TEST_TOML
-    if (int result = test_toml()) return result;
+    if (int result = run("toml", test_toml)) return result;
 #endif
 #if !defined(REFLECTION_TEST_JSONC) && !defined(REFLECTION_TEST_JSON) && !defined(REFLECTION_TEST_YAML) && !defined(REFLECTION_TEST_TOML)
-    if (int result = test_core()) return result;
+    if (int result = run("core", test_core)) return result;
 #endif
     return 0;
 }

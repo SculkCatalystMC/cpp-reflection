@@ -48,6 +48,10 @@ if(NOT EXISTS "${installed_headers}/detail/aggregate.hpp")
     string(APPEND failure "Core headers were not installed.\n")
 endif()
 
+if(NOT EXISTS "${installed_headers}/result.hpp")
+    string(APPEND failure "The public result header was not installed.\n")
+endif()
+
 if(NOT EXISTS "${installed_headers}/properties/reflection.hpp")
     string(APPEND failure "Properties headers were not installed.\n")
 endif()

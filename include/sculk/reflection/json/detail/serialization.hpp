@@ -59,7 +59,7 @@ write_value(simdjson::builder::string_builder& builder, const T& value, const se
     using V = std::remove_cvref_t<T>;
     static_assert(
         std::is_arithmetic_v<V> || std::same_as<V, std::nullptr_t> || std::same_as<V, std::monostate> || custom_count<V> <= 1,
-        "JSON serializer must define exactly one conversion pair"
+        "JSON serializer must define at most one conversion pair"
     );
     if constexpr (
         (renamed_traits<V>::value || annotated_traits<V>::value || ranged_traits<V>::value || dispatcher_traits<V>::value) && custom_count<V> == 0
@@ -111,17 +111,25 @@ write_value(simdjson::builder::string_builder& builder, const T& value, const se
             }
         }
         return write_value<SortKeys>(builder, std::to_underlying(value), opts, formatter);
-    } else if constexpr (sequence_traits<V>::value || vector_bool_traits<V>::value || mutable_sequence<V>) {
+    } else if constexpr (
+        sequence_traits<V>::value || vector_bool_traits<V>::value || reflection::detail::adapters::valarray_traits<V>::value || mutable_sequence<V>
+    ) {
         builder.start_array();
-        bool first = true;
-        for (const auto& item : value) {
+        bool first  = true;
+        auto append = [&](const auto& item) -> std::expected<void, std::string> {
             if (!first) builder.append_comma();
             first = false;
-            if constexpr (vector_bool_traits<V>::value) {
-                if (auto result = write_value<SortKeys>(builder, static_cast<bool>(item), opts, formatter); !result) return result;
-            } else {
-                if (auto result = write_value<SortKeys>(builder, item, opts, formatter); !result) return result;
+            if constexpr (vector_bool_traits<V>::value) return write_value<SortKeys>(builder, static_cast<bool>(item), opts, formatter);
+            else return write_value<SortKeys>(builder, item, opts, formatter);
+        };
+        if constexpr (reflection::detail::adapters::valarray_traits<V>::value) {
+            for (std::size_t i = 0; i < value.size(); ++i) {
+                // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access) -- i is bounded by size().
+                if (auto result = append(value[i]); !result) return result;
             }
+        } else {
+            for (const auto& item : value)
+                if (auto result = append(item); !result) return result;
         }
         builder.end_array();
     } else if constexpr (tuple_traits<V>::value) {
@@ -165,24 +173,41 @@ write_value(simdjson::builder::string_builder& builder, const T& value, const se
         builder.end_object();
     } else if constexpr (associative<V>) {
         using entry_type = typename V::value_type;
-        std::vector<std::pair<std::string, const entry_type*>> entries{};
-        std::unordered_set<std::string>                        names{};
-        for (const auto& entry : value) {
-            if (!opts.keep_null && is_null_field(entry.second)) continue;
-            auto name = key_to_string(entry.first);
-            if (!name) return std::unexpected(std::move(name.error()));
-            if (!names.emplace(*name).second) return std::unexpected("duplicate serialized map key: " + *name);
-            entries.emplace_back(std::move(*name), std::addressof(entry));
-        }
-        if constexpr (SortKeys) std::ranges::sort(entries, {}, [](const auto& entry) -> const std::string& { return entry.first; });
-        builder.start_object();
-        bool first = true;
-        for (const auto& [name, entry] : entries) {
-            if (!first) builder.append_comma();
-            first = false;
-            builder.escape_and_append_with_quotes(name);
-            builder.append_colon();
-            if (auto status = write_value<SortKeys>(builder, entry->second, opts, formatter); !status) return status;
+        if constexpr (SortKeys) {
+            std::vector<std::pair<std::string, const entry_type*>> entries{};
+            std::unordered_set<std::string>                        names{};
+            for (const auto& entry : value) {
+                if (!opts.keep_null && is_null_field(entry.second)) continue;
+                auto name = key_to_string(entry.first);
+                if (!name) return std::unexpected(std::move(name.error()));
+                if (!names.emplace(*name).second) return std::unexpected("duplicate serialized map key: " + *name);
+                entries.emplace_back(std::move(*name), std::addressof(entry));
+            }
+            std::ranges::sort(entries, {}, [](const auto& entry) -> const std::string& { return entry.first; });
+            builder.start_object();
+            bool first = true;
+            for (const auto& [name, entry] : entries) {
+                if (!first) builder.append_comma();
+                first = false;
+                builder.escape_and_append_with_quotes(name);
+                builder.append_colon();
+                if (auto status = write_value<SortKeys>(builder, entry->second, opts, formatter); !status) return status;
+            }
+        } else {
+            std::unordered_set<std::string> names{};
+            builder.start_object();
+            bool first = true;
+            for (const auto& entry : value) {
+                if (!opts.keep_null && is_null_field(entry.second)) continue;
+                auto name = key_to_string(entry.first);
+                if (!name) return std::unexpected(std::move(name.error()));
+                if (!names.emplace(*name).second) return std::unexpected("duplicate serialized map key: " + *name);
+                if (!first) builder.append_comma();
+                first = false;
+                builder.escape_and_append_with_quotes(*name);
+                builder.append_colon();
+                if (auto status = write_value<SortKeys>(builder, entry.second, opts, formatter); !status) return status;
+            }
         }
         builder.end_object();
     } else if constexpr (string_convertible<V>) {

@@ -12,3 +12,4 @@ int test_json();
 int test_yaml();
 int test_toml();
 int test_properties();
+int test_contracts();

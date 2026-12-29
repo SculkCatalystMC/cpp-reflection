@@ -7,9 +7,14 @@
 
 #pragma once
 
-#include "sculk/reflection/properties/detail/conversion.hpp"
-#include "sculk/reflection/utils/file_utils.hpp"
+#include "sculk/reflection/properties/detail/operations.hpp"
+#include "sculk/reflection/properties/options.hpp"
+#include "sculk/reflection/result.hpp"
+
 #include <filesystem>
+#include <string>
+#include <string_view>
+#include <utility>
 
 namespace sculk::reflection::properties {
 
@@ -24,14 +29,11 @@ namespace sculk::reflection::properties {
  * alternatives are tried in declaration order. Containers and nested objects are unsupported.
  */
 template <typename T, reflection::detail::adapters::key_formatter F>
-[[nodiscard]] std::expected<void, std::string>
-deserialize(T& value, std::string_view input, F&& formatter, const deserialization_options& opts = {}) {
-    auto doc = detail::parse_document(input);
-    if (!doc) return std::unexpected(doc.error());
-    return detail::read_object(value, *doc, opts, formatter);
+[[nodiscard]] result_t<void> deserialize(T& value, std::string_view input, F&& formatter, const deserialization_options& opts = {}) {
+    return detail::deserialize_impl(value, input, formatter, opts);
 }
 template <typename T>
-[[nodiscard]] std::expected<void, std::string> deserialize(T& value, std::string_view input, const deserialization_options& opts = {}) {
+[[nodiscard]] result_t<void> deserialize(T& value, std::string_view input, const deserialization_options& opts = {}) {
     return deserialize(value, input, builtin_key_formatter::default_key_formatter, opts);
 }
 
@@ -43,13 +45,11 @@ template <typename T>
  * @return The populated object or a diagnostic.
  */
 template <typename T, reflection::detail::adapters::key_formatter F>
-[[nodiscard]] std::expected<T, std::string> parse(std::string_view input, F&& formatter, const deserialization_options& opts = {}) {
-    T value{};
-    if (auto result = deserialize(value, input, formatter, opts); !result) return std::unexpected(std::move(result.error()));
-    return value;
+[[nodiscard]] result_t<T> parse(std::string_view input, F&& formatter, const deserialization_options& opts = {}) {
+    return detail::parse_impl<T>(input, formatter, opts);
 }
 template <typename T>
-[[nodiscard]] std::expected<T, std::string> parse(std::string_view input, const deserialization_options& opts = {}) {
+[[nodiscard]] result_t<T> parse(std::string_view input, const deserialization_options& opts = {}) {
     return parse<T>(input, builtin_key_formatter::default_key_formatter, opts);
 }
 
@@ -62,13 +62,11 @@ template <typename T>
  * @note Empty optionals and monostate alternatives are written as empty values, with the key retained.
  */
 template <typename T, reflection::detail::adapters::key_formatter F>
-[[nodiscard]] std::expected<std::string, std::string> serialize(const T& value, F&& formatter, const serialization_options& opts = {}) {
-    detail::document doc;
-    if (auto result = detail::write_object(value, doc, opts, formatter, false); !result) return std::unexpected(result.error());
-    return detail::dump(doc, opts.ignore_comments);
+[[nodiscard]] result_t<std::string> serialize(const T& value, F&& formatter, const serialization_options& opts = {}) {
+    return detail::serialize_impl(value, formatter, opts);
 }
 template <typename T>
-[[nodiscard]] std::expected<std::string, std::string> serialize(const T& value, const serialization_options& opts = {}) {
+[[nodiscard]] result_t<std::string> serialize(const T& value, const serialization_options& opts = {}) {
     return serialize(value, builtin_key_formatter::default_key_formatter, opts);
 }
 
@@ -81,14 +79,11 @@ template <typename T>
  * @return Success or a conversion diagnostic.
  */
 template <typename T, reflection::detail::adapters::key_formatter F>
-[[nodiscard]] std::expected<void, std::string> serialize(const T& value, std::string& output, F&& formatter, const serialization_options& opts = {}) {
-    auto result = serialize(value, formatter, opts);
-    if (!result) return std::unexpected(result.error());
-    output = std::move(*result);
-    return {};
+[[nodiscard]] result_t<void> serialize(const T& value, std::string& output, F&& formatter, const serialization_options& opts = {}) {
+    return detail::serialize_impl(value, output, formatter, opts);
 }
 template <typename T>
-[[nodiscard]] std::expected<void, std::string> serialize(const T& value, std::string& output, const serialization_options& opts = {}) {
+[[nodiscard]] result_t<void> serialize(const T& value, std::string& output, const serialization_options& opts = {}) {
     return serialize(value, output, builtin_key_formatter::default_key_formatter, opts);
 }
 
@@ -98,26 +93,15 @@ template <typename T>
  * @param path Input file.
  * @param formatter Field-name formatter.
  * @param opts Input settings.
- * @param error_handler Optional simple or detailed error callback.
  * @return Success, or an I/O, parsing or conversion diagnostic.
  */
-template <typename T, reflection::detail::adapters::key_formatter F, reflection::detail::adapters::optional_error_handler E = std::nullptr_t>
-[[nodiscard]] std::expected<void, std::string>
-load_file(T& value, const std::filesystem::path& path, F&& formatter, const deserialization_options& opts = {}, E&& error_handler = nullptr) {
-    auto content = file_utils::read_file(path);
-    if (!content || !*content) {
-        std::string error = content ? "file not found" : content.error();
-        reflection::detail::adapters::notify_load_error(error_handler, error);
-        return std::unexpected(std::move(error));
-    }
-    auto result = deserialize(value, **content, formatter, opts);
-    if (!result) reflection::detail::adapters::notify_load_error(error_handler, result.error(), std::string_view(**content));
-    return result;
+template <typename T, reflection::detail::adapters::key_formatter F>
+[[nodiscard]] result_t<void> load_file(T& value, const std::filesystem::path& path, F&& formatter, const deserialization_options& opts = {}) {
+    return detail::load_file_impl(value, path, formatter, opts);
 }
-template <typename T, reflection::detail::adapters::optional_error_handler E = std::nullptr_t>
-[[nodiscard]] std::expected<void, std::string>
-load_file(T& value, const std::filesystem::path& path, const deserialization_options& opts = {}, E&& error_handler = nullptr) {
-    return load_file(value, path, builtin_key_formatter::default_key_formatter, opts, std::forward<E>(error_handler));
+template <typename T>
+[[nodiscard]] result_t<void> load_file(T& value, const std::filesystem::path& path, const deserialization_options& opts = {}) {
+    return load_file(value, path, builtin_key_formatter::default_key_formatter, opts);
 }
 
 /**
@@ -126,90 +110,18 @@ load_file(T& value, const std::filesystem::path& path, const deserialization_opt
  * @param path Destination file.
  * @param formatter Field-name formatter.
  * @param opts Output settings.
- * @param error_handler Optional error callback.
  * @return Success, or an I/O, parsing or serialization diagnostic.
- * @note Unknown keys are preserved. An invalid existing file is not replaced.
+ * @note Output keys come from the object. Existing comments, including their absence,
+ * take precedence when merging is enabled. An invalid existing file is not replaced
+ * unless comment merging is disabled.
  */
-template <typename T, reflection::detail::adapters::key_formatter F, reflection::detail::adapters::optional_error_handler E = std::nullptr_t>
-[[nodiscard]] std::expected<void, std::string>
-save_file(const T& value, const std::filesystem::path& path, F&& formatter, const serialization_options& opts = {}, E&& error_handler = nullptr) {
-    auto result = [&]() -> std::expected<void, std::string> {
-        auto content = file_utils::read_file(path);
-        if (!content) return std::unexpected(content.error());
-        detail::document doc;
-        if (*content) {
-            auto parsed = detail::parse_document(**content);
-            if (!parsed) return std::unexpected(parsed.error());
-            doc = std::move(*parsed);
-        }
-        if (auto written = detail::write_object(value, doc, opts, formatter, true); !written) return written;
-        return file_utils::write_file(path, detail::dump(doc, opts.ignore_comments));
-    }();
-    if (!result) reflection::detail::adapters::notify_save_error(error_handler, result.error());
-    return result;
+template <typename T, reflection::detail::adapters::key_formatter F>
+result_t<void> save_file(const T& value, const std::filesystem::path& path, F&& formatter, const serialization_options& opts = {}) {
+    return detail::save_file_impl(value, path, formatter, opts);
 }
-template <typename T, reflection::detail::adapters::optional_error_handler E = std::nullptr_t>
-[[nodiscard]] std::expected<void, std::string>
-save_file(const T& value, const std::filesystem::path& path, const serialization_options& opts = {}, E&& error_handler = nullptr) {
-    return save_file(value, path, builtin_key_formatter::default_key_formatter, opts, std::forward<E>(error_handler));
-}
-
-/**
- * @brief Load a file with explicit creation and rewrite policy.
- * @param value Destination object.
- * @param path Input and possible output file.
- * @param formatter Field-name formatter.
- * @param opts Load and rewrite settings.
- * @param error_handler Optional error callback.
- * @return The input diagnostic even when rewriting succeeds, or a rewrite error.
- * @note Existing comments and unknown keys are retained when the input parses successfully.
- */
-template <typename T, reflection::detail::adapters::key_formatter F, reflection::detail::adapters::optional_error_handler E = std::nullptr_t>
-[[nodiscard]] std::expected<void, std::string>
-load_file(T& value, const std::filesystem::path& path, F&& formatter, const load_options& opts, E&& error_handler = nullptr) {
-    auto content = file_utils::read_file(path);
-    if (!content) {
-        reflection::detail::adapters::notify_load_error(error_handler, content.error());
-        return std::unexpected(content.error());
-    }
-    detail::document                 doc;
-    std::expected<void, std::string> result;
-    if (*content) {
-        auto parsed = detail::parse_document(**content);
-        if (!parsed) result = std::unexpected(parsed.error());
-        else {
-            doc    = std::move(*parsed);
-            result = detail::read_object(value, doc, opts.deserialize, formatter);
-        }
-    } else result = std::unexpected("file not found");
-    const std::optional<std::string_view> input = *content ? std::optional<std::string_view>(**content) : std::nullopt;
-    if (!result && (*content || !opts.create_if_missing)) reflection::detail::adapters::notify_load_error(error_handler, result.error(), input);
-    if (!*content && !opts.create_if_missing) return result;
-    const bool rewrite = opts.rewrite_condition == load_options::policy::always_rewrite
-                      || opts.rewrite_condition == load_options::policy::rewrite_on_format
-                      || (opts.rewrite_condition == load_options::policy::rewrite_on_error && !result);
-    if (rewrite) {
-        auto written = detail::write_object(value, doc, opts.serialize, formatter, true);
-        if (!written) {
-            reflection::detail::adapters::notify_load_error(error_handler, written.error(), input);
-            return written;
-        }
-        auto output = detail::dump(doc, opts.serialize.ignore_comments);
-        if (opts.rewrite_condition != load_options::policy::rewrite_on_format || !*content || output != **content) {
-            if (auto saved = file_utils::write_file(path, output); !saved) {
-                reflection::detail::adapters::notify_load_error(error_handler, saved.error(), input);
-                return saved;
-            }
-        }
-        if (!*content) result = {};
-    }
-    if (!*content && !result) reflection::detail::adapters::notify_load_error(error_handler, result.error());
-    return result;
-}
-template <typename T, reflection::detail::adapters::optional_error_handler E = std::nullptr_t>
-[[nodiscard]] std::expected<void, std::string>
-load_file(T& value, const std::filesystem::path& path, const load_options& opts, E&& error_handler = nullptr) {
-    return load_file(value, path, builtin_key_formatter::default_key_formatter, opts, std::forward<E>(error_handler));
+template <typename T>
+result_t<void> save_file(const T& value, const std::filesystem::path& path, const serialization_options& opts = {}) {
+    return save_file(value, path, builtin_key_formatter::default_key_formatter, opts);
 }
 
 } // namespace sculk::reflection::properties

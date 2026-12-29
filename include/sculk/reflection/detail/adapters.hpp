@@ -9,6 +9,7 @@
 
 #include "sculk/reflection/detail/aggregate.hpp"
 #include "sculk/reflection/renamed.hpp"
+#include "sculk/reflection/result.hpp"
 
 #include <array>
 #include <concepts>
@@ -23,6 +24,7 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
+#include <valarray>
 #include <variant>
 #include <vector>
 
@@ -54,41 +56,17 @@ inline void append_error(std::expected<void, std::string>& status, std::string e
     else status.error().append("\n").append(error);
 }
 
+inline void append_error(result_t<>& status, error_info error) {
+    if (status) status = std::unexpected(std::move(error));
+    else status.error().append(std::move(error));
+}
+
 template <typename F>
 concept key_formatter = requires(F& formatter, std::string_view name) {
     { std::invoke(formatter, name) } -> std::convertible_to<std::string>;
 } || requires(F& formatter, std::string_view name) {
     { std::invoke(formatter, name) } -> std::convertible_to<std::string_view>;
 };
-
-template <typename F>
-concept simple_error_handler = requires(F& handler, std::string_view text) {
-    { std::invoke(handler, text) } -> std::same_as<void>;
-};
-
-template <typename F>
-concept detailed_error_handler = requires(F& handler, std::string_view diagnostic, std::optional<std::string_view> input) {
-    { std::invoke(handler, diagnostic, input) } -> std::same_as<void>;
-};
-
-template <typename F>
-concept error_handler = simple_error_handler<F> || detailed_error_handler<F>;
-
-template <typename F>
-concept optional_error_handler = error_handler<F> || std::is_null_pointer_v<std::remove_cvref_t<F>>;
-
-template <typename F>
-void notify_load_error(F& handler, std::string_view diagnostic, std::optional<std::string_view> input = std::nullopt) {
-    if constexpr (detailed_error_handler<F>) std::invoke(handler, diagnostic, input);
-    else if constexpr (simple_error_handler<F>)
-        if (input && !input->empty()) std::invoke(handler, *input);
-}
-
-template <typename F>
-void notify_save_error(F& handler, std::string_view diagnostic) {
-    if constexpr (detailed_error_handler<F>) std::invoke(handler, diagnostic, std::nullopt);
-    else if constexpr (simple_error_handler<F>) std::invoke(handler, diagnostic);
-}
 
 template <typename T>
 struct renamed_traits {
@@ -154,6 +132,15 @@ struct vector_bool_traits {
 };
 template <typename A>
 struct vector_bool_traits<std::vector<bool, A>> {
+    static constexpr bool value = true;
+};
+
+template <typename T>
+struct valarray_traits {
+    static constexpr bool value = false;
+};
+template <typename T>
+struct valarray_traits<std::valarray<T>> {
     static constexpr bool value = true;
 };
 

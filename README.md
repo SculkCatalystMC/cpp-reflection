@@ -124,22 +124,25 @@ other missing or null fields retain their current values. Null object keys are o
 Each format has separate `serialization_options` and `deserialization_options`.
 JSON serialization defaults to numeric enum values and compact output; use
 `enum_cast_prefer_string`, `indent` and `ensure_ascii` to change those choices.
-JSONC, YAML and TOML prefer enum names by default.
-Passing `json::load_options` or `yaml::load_options` explicitly enables the
-same creation and rewrite policies as JSONC; their `always_rewrite` default can
-replace invalid input. The simpler load overload only reads the file.
+JSONC, YAML and TOML prefer enum names by default. `load_file` is read-only for
+all formats: a missing file or a parse/conversion failure returns an error and
+never creates or rewrites the input file. `save_file` is the explicit write
+operation.
 
 The adapter supports primitives, aggregates, wrappers, optional and variant
 values, tuples, pairs and compatible sequence and associative containers.
-Map keys may be converted to and from strings. Specialize `json::serializer<T>`
-to select a representation for a custom type; its `to_string` and `from_string`
-functions can also customize map keys. JSON does not retain comments.
+This includes `std::forward_list` and `std::valarray`. Map keys may be
+converted to and from strings; a custom serializer's string conversion takes
+precedence over implicit string conversions. Specialize `json::serializer<T>`
+to select one representation for a custom type; defining multiple conversion
+pairs is a compile-time error. JSON does not retain comments.
 
 ## JSON with Comments
 
 JSONC is intended for comment-aware configuration files. It supports
 `annotated` comments, field name formatting, custom `jsonc::serializer<T>`
-specializations, and configurable parsing and rewrite behavior.
+specializations, and configurable parsing. A specialization
+with multiple valid bidirectional conversion categories fails to compile.
 
 ```cpp
 #include <sculk/reflection/jsonc/reflection.hpp>
@@ -153,12 +156,7 @@ struct Config {
 
 int main() {
     Config config{};
-    sculk::reflection::jsonc::load_options options{};
-    options.rewrite_condition =
-        sculk::reflection::jsonc::load_options::policy::never_rewrite;
-    options.create_if_missing = false;
-
-    auto result = sculk::reflection::jsonc::load_file(config, "config.jsonc", options);
+    auto result = sculk::reflection::jsonc::load_file(config, "config.jsonc");
     if (!result) {
         std::cerr << result.error() << '\n';
         return 1;
@@ -166,14 +164,17 @@ int main() {
 }
 ```
 
-`jsonc::serialize` returns a libjsonc document; `jsonc::deserialize` reads such
-a document. `load_file` and `save_file` handle files. With comment handling
-enabled, saving can merge comments from an existing document.
-
-**Important:** `jsonc::load_options::rewrite_condition` defaults to
-`always_rewrite`. A failed load can therefore rewrite an invalid file with the
-current values. Set it to `never_rewrite` when loading must not modify the file.
-`save_file` is an explicit write and is not controlled by this load policy.
+JSONC follows the same text API as the other formats: `jsonc::serialize`
+returns JSONC text, `jsonc::deserialize` accepts text, and `jsonc::parse<T>`
+parses text into a new value. Every format supports writing serialized output
+into a caller-provided `std::string` while retaining `serialize(value)` returning
+a new string. For direct libjsonc document-tree access, use
+`serialize_document` and `deserialize_document`. `load_file` and `save_file` handle files. Loading is read-only. Saving reads a
+valid existing document and merges its comment state into the serialized
+document before writing; for existing fields, absence of a file comment is
+preserved just like an explicit comment. If the existing document cannot be
+parsed or its comments cannot be merged safely, saving fails without replacing
+it. Pure JSON has no comments to merge.
 
 ## YAML
 
@@ -181,8 +182,13 @@ Include `<sculk/reflection/yaml/reflection.hpp>` and use `yaml::parse<T>`,
 `yaml::deserialize`, `yaml::serialize`, `yaml::load_file`, or `yaml::save_file`.
 The adapter supports aggregates, `renamed`, `annotated`, `ranged`, `dispatcher`,
 enums, primitives, strings, optional and variant values, vectors, arrays, tuples, pairs,
-and compatible sequence and associative containers with string-convertible keys.
-Specialize `yaml::serializer<T>` for custom conversions.
+and compatible sequence and associative containers, including `std::forward_list`
+and `std::valarray`. YAML mapping keys use native YAML nodes, so supported scalar,
+sequence, and aggregate key types can be used without stringifying them. A custom
+key serializer selects its declared representation. Duplicate detection and comment
+matching use YAML 1.2 Core Schema key identity: `0xB` and `11` denote the same
+integer key, but `"11"` denotes a string key. Specialize `yaml::serializer<T>`
+with exactly one conversion category; conflicting categories fail at compile time.
 
 ```cpp
 #include <sculk/reflection/yaml/reflection.hpp>
@@ -242,8 +248,10 @@ tuples, pairs, enums, `optional`, `variant`, `renamed`, `annotated`, `ranged`
 and `dispatcher` are supported. toml11's `toml::local_date`,
 `toml::local_time`, `toml::local_datetime` and `toml::offset_datetime` types
 represent TOML dates and times.
-Compatible sequence and associative containers are supported; specialize
-`toml::serializer<T>` for custom conversions.
+Compatible sequence and associative containers are supported, including
+`std::forward_list` and `std::valarray`. A custom key string conversion takes
+precedence over implicit string conversions. Specialize `toml::serializer<T>`
+with exactly one conversion category; conflicting categories fail at compile time.
 
 ```cpp
 #include <sculk/reflection/toml/reflection.hpp>
@@ -293,8 +301,8 @@ object elements can also be matched by position. File comments override default
 preserved safely, saving fails without replacing the file. Formatting may
 change. For `[[array-of-tables]]`, comments on the first table header are read
 as the sequence comment when the sequence is annotated and its elements are
-not annotated. The simple load overload only reads; `load_options` enables
-creation and rewrite policies. Its default is `always_rewrite`.
+not annotated. Loading only reads. Saving preserves existing comments when
+possible and fails without replacing a file if it cannot do so safely.
 
 ## Properties
 
@@ -343,11 +351,15 @@ empty string from no value. Variants select `monostate` for empty input when pre
 otherwise alternatives are tried in declaration order. There is no type marker,
 so ambiguous alternatives may not round-trip to the original type.
 
-Key comments and trailing comments are preserved when reading and rewriting an
-existing valid file; unknown keys are retained. User-deleted comments are not
-replaced with defaults. New files use `annotated` defaults. File output may
-normalize property formatting. `load_options` defaults to `always_rewrite` and
-can replace malformed input; use `never_rewrite` to prevent this.
+Saving writes the object's keys and values; unknown keys from an existing file
+are removed. With comment merging enabled, matching key comments and trailing
+comments come from the file, including the absence of comments. User-deleted
+comments are not replaced with defaults. New keys use the object's `annotated`
+comments. File output may normalize property formatting. Loading is read-only.
+If the existing file is malformed, comment merging fails without replacing it.
+Set `properties::serialization_options::keep_extra_comments` to `false` to use
+only the object's comments, or `ignore_comments` to omit all comments. Both
+options skip reading and parsing the old file, like the other commented formats.
 Lines beginning with `#` or `!` after leading whitespace are comments; those
 characters within a value are literal. Comments and blank lines are associated
 with the following key, or with the end of the file when no key follows.
@@ -372,7 +384,15 @@ sequence/tuple values to preserve them on failure; these values must therefore
 be copy-constructible and move-assignable. JSONC has the same requirement for
 tuple values.
 
-All four formats accept a custom field-name formatter in their conversion and
+All five formats provide text-based `serialize`, `deserialize`, `parse<T>`,
+`load_file`, and `save_file`, including a `serialize(value, output_string)`
+overload. JSONC additionally exposes explicit document-tree operations.
+YAML also provides `parse_all` and `serialize_all` for document streams, and
+`serialize_all` supports a caller-provided string buffer. With
+no options, `load_file(value, path)` is read-only in every format and returns
+an error for a missing file. Only `save_file` writes or creates a file.
+
+All five formats accept a custom field-name formatter in their conversion and
 file APIs. It receives a `std::string_view` and returns a string; it is applied
 recursively to reflected fields, not map keys. A `renamed` field uses its
 explicit name. JSON and YAML report an error if formatted field names collide.
@@ -382,27 +402,14 @@ For example:
 auto format = [](std::string_view key) { return "cfg_" + std::string(key); };
 auto text = sculk::reflection::json::serialize(config, format);
 auto result = sculk::reflection::json::load_file(config, "config.json", format,
-    sculk::reflection::json::deserialization_options{},
-    [](std::string_view invalid_input) { /* preserve or report the input */ });
+    sculk::reflection::json::deserialization_options{});
 auto saved = sculk::reflection::json::save_file(config, "config.json", format,
-    sculk::reflection::json::serialization_options{},
-    [](std::string_view diagnostic) { /* report the error */ });
+    sculk::reflection::json::serialization_options{});
 ```
 
-The load callback receives the original nonempty input when parsing or
-conversion fails, before any configured rewrite, including with
-`never_rewrite`. It is not called for missing files, empty input, I/O errors or
-rewrite failures; inspect the returned `std::expected` for all errors. The save
-callback receives the returned diagnostic on serialization, merge or I/O
-failure.
-
-Alternatively, pass a callback taking `(std::string_view diagnostic,
-std::optional<std::string_view> input)` to either file operation. It is called
-for all failures, including file I/O and rewrite failures. The input is present
-when loading has read a file, even if it is empty; it is absent for save
-errors or when reading failed. A parse failure followed by a rewrite failure
-produces two calls. The views are valid only during the callback; copy them if
-needed. Callback exceptions propagate.
+File operations return `result_t<void>`; inspect the result and use
+`error_info::code()` and `error_info::message()` to handle failures. To inspect
+the original input after a failed load, read the file separately.
 
 Ordinary aggregate fields require no registration. Reflection supports up to
 100 fields on simple aggregates without base classes, C arrays, reference
@@ -413,8 +420,36 @@ Enum names are detected using compiler signatures and can be customized with
 `sculk::reflection::enum_traits`. Wrapper and container support differs by
 format; see the sections above.
 
-The public conversion and file operations return `std::expected`; check the
-result before using it. A failed deserialization can partially modify the
+Public conversion and file operations return `sculk::reflection::result_t<T>`,
+an alias for `std::expected<T, sculk::reflection::error_info>`. Branch on
+`error_info::code()` using the stable cross-format `error_code` values and use
+`error_info::message()` for human-readable diagnostics. For operations without
+a success value, `result_t<>` is equivalent to `result_t<void>`. Check the
+result before using it. `error_info::details()` exposes individual failures,
+each with a `code`, `path`, and `message`. Paths use RFC 6901 JSON Pointer
+notation in every format: `/server/ports/1` identifies an array element, `/`
+inside a key is escaped as `~1`, and `~` as `~0`. An empty path denotes the root.
+A single failure retains its specific summary code; multiple failures use
+`conversion_error` as the summary while preserving every individual code.
+`type_mismatch` denotes an incompatible input node type, `invalid_value` an
+invalid scalar or rejected custom conversion, and `value_out_of_range` a
+valid number that does not fit the destination. Properties values are text,
+so malformed numeric text is `invalid_value`, not a node type mismatch.
+For example:
+
+```cpp
+if (!result) {
+    for (const auto& issue : result.error().details()) {
+        if (issue.code == sculk::reflection::error_code::missing_field) {
+            std::cerr << "Missing: " << issue.path << '\n';
+        } else {
+            std::cerr << issue.path << ": " << issue.message << '\n';
+        }
+    }
+}
+```
+
+A failed deserialization can partially modify the
 destination. libjsonc uses `JSONC_USE_EXPECTED`; all translation units sharing
 libjsonc types must use consistent configuration. The library does not use
 exceptions for ordinary error handling; allocation and user callback
